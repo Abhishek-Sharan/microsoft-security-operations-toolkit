@@ -9,6 +9,7 @@ This folder contains scripts used to support ISOC migration analysis.
 ## KQL
 
 - `XdrTableUsage30d.kql` - estimates 30-day billable ingestion for Defender XDR-related tables from the `Usage` table.
+- `LogicAppsUsingXdrTables.arg.kql` - Azure Resource Graph query to identify Logic Apps whose workflow definition references Defender XDR table names.
 
 ### What this KQL does
 
@@ -26,6 +27,16 @@ This folder contains scripts used to support ISOC migration analysis.
 | `AvgDailyGB` | Average billable ingestion per day in GB over the analyzed period (30 days). |
 | `PeakDailyGB` | Highest single-day billable ingestion in GB for that table in the analyzed period. |
 | `DaysWithData` | Count of days (within the 30-day window) where the table had billable data. |
+
+### ARG query output columns (`LogicAppsUsingXdrTables.arg.kql`)
+
+| Column | Meaning |
+| --- | --- |
+| `name` | Logic App workflow name. |
+| `resourceGroup` | Resource group containing the Logic App. |
+| `subscriptionId` | Subscription ID where the Logic App exists. |
+| `location` | Azure region of the Logic App. |
+| `state` | Current workflow state (for example `Enabled` or `Disabled`). |
 
 ## ⚠️ Disclaimer
 

@@ -1,0 +1,5 @@
+resources
+| where type =~ "microsoft.logic/workflows"
+| extend definition = tostring(properties.definition)
+| where definition matches regex @"(Device(Events|FileEvents|ImageLoadEvents|Info|LogonEvents|NetworkEvents|NetworkInfo|ProcessEvents|RegistryEvents|FileCertificateInfo)|Email(Events|AttachmentInfo|UrlInfo|PostDeliveryEvents)|UrlClickEvents|Identity(LogonEvents|QueryEvents|DirectoryEvents)|CloudAppEvents|AlertInfo|AlertEvidence)"
+| project name, resourceGroup, subscriptionId, location, state = tostring(properties.state)
