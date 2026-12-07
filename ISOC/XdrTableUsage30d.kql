@@ -1,0 +1,16 @@
+let xdrTables = dynamic([
+  "DeviceEvents","DeviceFileEvents","DeviceImageLoadEvents","DeviceInfo","DeviceLogonEvents",
+  "DeviceNetworkEvents","DeviceNetworkInfo","DeviceProcessEvents","DeviceRegistryEvents",
+  "DeviceFileCertificateInfo","EmailEvents","EmailAttachmentInfo","EmailUrlInfo",
+  "EmailPostDeliveryEvents","UrlClickEvents","IdentityLogonEvents","IdentityQueryEvents",
+  "IdentityDirectoryEvents","CloudAppEvents","AlertInfo","AlertEvidence"]);
+Usage
+| where TimeGenerated > ago(30d)
+| where IsBillable == true
+| where DataType in (xdrTables)
+| summarize DailyGB = sum(Quantity) / 1000. by Day = bin(TimeGenerated, 1d), DataType
+| summarize AvgDailyGB = round(avg(DailyGB), 3),
+            PeakDailyGB = round(max(DailyGB), 3),
+            DaysWithData = count()
+          by DataType
+| order by AvgDailyGB desc

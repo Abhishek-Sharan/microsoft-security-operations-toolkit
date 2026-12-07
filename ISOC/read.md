@@ -6,6 +6,27 @@ This folder contains scripts used to support ISOC migration analysis.
 
 - `Convert-SocOptToCsv.ps1` - filters SOC optimization exports to Defender XDR table-migration recommendations and produces CSV outputs for analysis.
 
+## KQL
+
+- `XdrTableUsage30d.kql` - estimates 30-day billable ingestion for Defender XDR-related tables from the `Usage` table.
+
+### What this KQL does
+
+1. Defines a fixed list of Defender XDR tables relevant to migration impact assessment.
+2. Filters `Usage` to the last 30 days, billable records only.
+3. Calculates daily ingestion (`DailyGB`) per table.
+4. Aggregates per table to return average daily ingestion, peak daily ingestion, and number of days with data.
+5. Sorts highest average daily ingestion first to identify top-impact tables.
+
+### Output columns
+
+| Column | Meaning |
+| --- | --- |
+| `DataType` | The Log Analytics table name (for example `DeviceProcessEvents`, `EmailEvents`). |
+| `AvgDailyGB` | Average billable ingestion per day in GB over the analyzed period (30 days). |
+| `PeakDailyGB` | Highest single-day billable ingestion in GB for that table in the analyzed period. |
+| `DaysWithData` | Count of days (within the 30-day window) where the table had billable data. |
+
 ## ⚠️ Disclaimer
 
 This project is provided for educational and demonstration purposes only.
