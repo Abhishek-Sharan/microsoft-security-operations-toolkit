@@ -397,15 +397,65 @@ foreach ($subscription in $subscriptions) {
 
         $automationRules = Invoke-ArmList -Uri "https://management.azure.com$base/automationRules?api-version=$baseApi"
         foreach ($rule in $automationRules) {
+            $props = $rule.properties
+            $triggeringLogic = $props.triggeringLogic
+            $conditions = @($triggeringLogic.conditions)
+            $conditionTypes = @($conditions | ForEach-Object {
+                if ($_.conditionType) { [string]$_.conditionType }
+            } | Sort-Object -Unique)
+            $propertyNames = @($conditions | ForEach-Object {
+                $properties = $_.conditionProperties
+                if ($properties.propertyName) { [string]$properties.propertyName }
+                if ($properties.propertyValues) {
+                    @($properties.propertyValues)
+                }
+            } | Sort-Object -Unique)
+            $analyticConditionEvidence = @($conditionTypes + $propertyNames | Where-Object {
+                $_ -match '(?i)AnalyticRule|AlertRule'
+            } | Sort-Object -Unique)
+            $triggersOn = [string]$triggeringLogic.triggersOn
+            $triggersWhen = [string]$triggeringLogic.triggersWhen
+
+            $analyticRuleDependency = if ($analyticConditionEvidence.Count -gt 0) {
+                'Direct analytic-rule condition'
+            } elseif ($triggersOn -match '(?i)Alert') {
+                'Alert-triggered; no direct analytic-rule condition'
+            } elseif ($triggersOn -match '(?i)Incident') {
+                'Incident-triggered; no direct analytic-rule condition'
+            } else {
+                'Trigger type unavailable'
+            }
+
+            $automationStatus = if ($analyticConditionEvidence.Count -gt 0) {
+                'Direct analytic-rule dependency detected; review only rules using this automation condition during migration'
+            }
+            elseif ($triggersOn -match '(?i)Alert') {
+                'Alert-triggered automation; no direct analytic-rule condition detected'
+            }
+            elseif ($triggersOn -match '(?i)Incident') {
+                'Incident-triggered automation; no direct analytic-rule condition detected'
+            }
+            elseif ($triggersOn) {
+                "Automation triggered on $triggersOn; no direct analytic-rule condition detected"
+            }
+            else {
+                'Trigger type unavailable; review automation rule properties manually'
+            }
+
             $artifacts.Add([pscustomobject]@{
                 SubscriptionId = $subscriptionId
                 Workspace = $workspaceName
                 Type = 'Automation rule'
                 Name = $rule.name
                 ResourceId = $rule.id
-                Enabled = $true
-                Status = 'Manual review: verify whether it depends on Sentinel analytics-rule incident triggers'
+                Enabled = [bool]$triggeringLogic.isEnabled
+                Status = $automationStatus
                 Tables = ''
+                TriggerOn = $triggersOn
+                TriggersWhen = $triggersWhen
+                ConditionTypes = (@($conditionTypes) -join ';')
+                AnalyticRuleDependency = $analyticRuleDependency
+                AnalyticRuleEvidence = (@($analyticConditionEvidence) -join ';')
                 Query = ''
                 Frequency = ''
                 Period = ''
@@ -752,7 +802,7 @@ $findingHtml = if ($findingView.Count -gt 0) {
 
 $artifactView = $artifacts |
     Sort-Object Type,Workspace,Name |
-    Select-Object SubscriptionId,Workspace,Type,Name,Enabled,Status,Tables,Frequency,Period,Severity,Kind,ResourceId
+    Select-Object SubscriptionId,Workspace,Type,Name,Enabled,Status,Tables,TriggerOn,TriggersWhen,ConditionTypes,AnalyticRuleDependency,AnalyticRuleEvidence,Frequency,Period,Severity,Kind,ResourceId
 $artifactHtml = if ($artifactView.Count -gt 0) {
     $artifactView | ConvertTo-Html -Fragment
 } else {
