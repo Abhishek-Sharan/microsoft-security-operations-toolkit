@@ -10,6 +10,7 @@ The content is organized for security engineers, SOC analysts, architects, and d
 | --- | --- |
 | [AI Security](AI%20Security/README.md) | AI-assisted security operations content, including custom GitHub Copilot agents. |
 | [Azure Monitor](Azure%20Monitor/README.md) | Azure Monitor Agent and extension management scripts. |
+| [ISOC](ISOC/README.md) | Microsoft Sentinel to ISOC migration assessment and Defender XDR table-impact tools. |
 | [Log Analytics](Log%20Analytics/README.md) | Log Analytics table management and workspace administration scripts. |
 | [Microsoft Sentinel](Microsoft%20Sentinel/README.md) | Sentinel KQL queries, automation samples, scripts, and helper tools. |
 | [Microsoft Defender for Endpoint](Microsoft%20Defender%20for%20Endpoint/README.md) | MDE advanced hunting queries and operational scripts. |
