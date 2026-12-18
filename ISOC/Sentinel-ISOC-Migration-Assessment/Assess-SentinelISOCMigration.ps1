@@ -562,6 +562,38 @@ $cutoverStatus = if ($critical -gt 0) {
     'READY FOR PORTAL VALIDATION'
 }
 
+$readinessScore = 100 -
+    ($critical * 15) -
+    ($high * 5) -
+    ($medium * 2) -
+    ($errors.Count * 3)
+if ($readinessScore -lt 0) { $readinessScore = 0 }
+if ($readinessScore -gt 100) { $readinessScore = 100 }
+
+$readinessBand = if ($readinessScore -ge 80) {
+    'READY FOR FINAL PORTAL VALIDATION'
+} elseif ($readinessScore -ge 50) {
+    'CONDITIONALLY READY - VALIDATION REQUIRED'
+} else {
+    'NOT READY - MIGRATION BLOCKERS OR RISK'
+}
+
+$severityRank = @{
+    Critical = 1
+    High = 2
+    Medium = 3
+    Low = 4
+    Info = 5
+}
+$topPriorities = @(
+    $findings |
+        Where-Object Severity -in @('Critical','High','Medium') |
+        Sort-Object @{
+            Expression = { $severityRank[$_.Severity] }
+        },Phase,Area,Artifact |
+        Select-Object -First 5 Severity,Phase,Owner,Area,Artifact,Table,Recommendation,Validation
+)
+
 $actionPlan = @(
     [pscustomobject]@{ Step=1; Gate='Discovery'; Owner='SOC Platform Owner'; Action='Complete Defender portal SOC optimization review for every Sentinel-enabled workspace.'; ExitCriteria='Every workspace and affected table has an identified owner and migration status.' }
     [pscustomobject]@{ Step=2; Gate='Access and governance'; Owner='Identity / Defender Platform'; Action='Validate Microsoft Defender Unified RBAC, permissions, and automation identities.'; ExitCriteria='Users, groups, and automation identities can read and operate the required Defender workloads.' }
@@ -574,6 +606,9 @@ $fullJson = [pscustomobject]@{
     GeneratedAt = (Get-Date).ToString('o')
     UserConsent = $true
     CutoverStatus = $cutoverStatus
+    ReadinessScore = $readinessScore
+    ReadinessBand = $readinessBand
+    ReadinessScoreMethod = 'Start 100: subtract 15 per Critical, 5 per High, 2 per Medium, and 3 per API collection error; score is capped from 0 to 100.'
     Subscriptions = @($scannedSubscriptions)
     SentinelWorkspaceCount = $sentinelWorkspaceIds.Count
     SentinelWorkspaces = @($inventory | Where-Object Type -eq 'Log Analytics workspace')
@@ -590,6 +625,7 @@ $fullJson = [pscustomobject]@{
     Artifacts = @($artifacts)
     Findings = @($findings)
     ActionPlan = @($actionPlan)
+    TopPriorities = @($topPriorities)
     Errors = @($errors)
 }
 $fullJson | ConvertTo-Json -Depth 100 | Set-Content -Path $artifactJson -Encoding UTF8
@@ -616,6 +652,21 @@ $md += ''
 $md += '## Migration readiness'
 $md += ''
 $md += "**Cutover status:** **$cutoverStatus**"
+$md += ''
+$md += "**Readiness score:** **$readinessScore/100 - $readinessBand**"
+$md += ''
+$md += '> Score method: Start at 100. Subtract 15 per Critical, 5 per High, 2 per Medium, and 3 per API collection error. The score is capped at 0–100 and does not replace SOC optimization validation.'
+$md += ''
+$md += '## Top priorities'
+$md += ''
+$md += '| Severity | Phase | Owner | Area | Artifact | Table | Required action |'
+$md += '|---|---|---|---|---|---|---|'
+foreach ($priority in $topPriorities) {
+    $md += "| $($priority.Severity) | $(Get-MarkdownTableName $priority.Phase) | $(Get-MarkdownTableName $priority.Owner) | $(Get-MarkdownTableName $priority.Area) | $(Get-MarkdownTableName $priority.Artifact) | $(Get-MarkdownTableName $priority.Table) | $(Get-MarkdownTableName $priority.Recommendation) |"
+}
+if ($topPriorities.Count -eq 0) {
+    $md += '| - | - | - | - | - | - | No Critical, High, or Medium priorities were detected by the script. Complete Defender portal and RBAC validation. |'
+}
 $md += ''
 $md += 'Do not stop ingestion until the cutover gate is cleared and all affected workspace content has been validated.'
 $md += ''
@@ -682,6 +733,8 @@ $head = @"
 body { font-family: Segoe UI, Arial, sans-serif; margin: 24px; color: #242424; }
 h1 { color: #0078d4; }
 h2 { border-bottom: 1px solid #ddd; padding-bottom: 6px; }
+.readiness { border: 2px solid #0078d4; border-radius: 8px; padding: 16px; margin: 16px 0; background: #eff6fc; }
+.readiness strong.score { font-size: 28px; color: #0078d4; }
 .scope { background: #f3f2f1; padding: 12px 16px; border-radius: 6px; }
 .kpis { display: flex; flex-wrap: wrap; gap: 12px; }
 .kpi { border: 1px solid #ddd; border-radius: 6px; padding: 12px 16px; min-width: 150px; }
@@ -729,6 +782,11 @@ $artifactCounts = $artifacts | Group-Object Type | Sort-Object Name |
     Select-Object @{Name='Artifact type';Expression={$_.Name}},Count
 $artifactCountHtml = $artifactCounts | ConvertTo-Html -Fragment
 $actionPlanHtml = $actionPlan | ConvertTo-Html -Fragment
+$topPrioritiesHtml = if ($topPriorities.Count -gt 0) {
+    $topPriorities | ConvertTo-Html -Fragment
+} else {
+    '<p>No Critical, High, or Medium priorities were detected. Complete Defender portal and RBAC validation before cutover.</p>'
+}
 
 $errorHtml = if ($errors.Count -gt 0) {
     $errors | ConvertTo-Html -Fragment
@@ -751,9 +809,12 @@ $body += "<div class='kpi'><strong>$manualRules</strong>Manual/NRT review cases<
 $body += '</div>'
 $readinessClass = if ($cutoverStatus -like 'BLOCKED*') { 'blocked' } elseif ($cutoverStatus -like 'CONDITIONAL*') { 'conditional' } else { 'ready' }
 $body += "<div class='$readinessClass'><strong>Cutover status:</strong> $cutoverStatus. Do not stop ingestion until the cutover gate is cleared.</div>"
+$body += "<div class='readiness'><strong class='score'>$readinessScore/100</strong><br/><strong>$readinessBand</strong><br/><span>Penalty-based score: 15 per Critical, 5 per High, 2 per Medium, 3 per API collection error. This is a readiness indicator, not a Microsoft support determination.</span></div>"
 $body += '<div class="recommendation"><strong>Important:</strong> This script is an assessment aid, not the SOC optimization portal. It does not confirm portal migration eligibility or ingestion recommendations. Complete the portal validation and stop ingestion only after every affected dependency is updated and tested.</div>'
 $body += '<div class="recommendation"><strong>Recommendation accuracy:</strong> Log Analytics and Azure Monitor dependencies remain usable unless they consume a Defender XDR table whose ingestion is stopped. Generic connector or query use is therefore reported only as a low-severity manual review or omitted when no table dependency is detected.</div>'
 
+$body += '<h2>Top priorities</h2>'
+$body += $topPrioritiesHtml
 $body += '<h2>Migration action plan</h2>'
 $body += $actionPlanHtml
 $body += '<h2>Recommended migration sequence</h2>'
