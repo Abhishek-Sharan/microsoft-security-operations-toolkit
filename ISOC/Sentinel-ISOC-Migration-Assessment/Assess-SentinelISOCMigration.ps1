@@ -441,6 +441,7 @@ foreach ($subscription in $subscriptions) {
         foreach ($workbook in $workbooks) {
             $text = [string]($workbook.properties | ConvertTo-Json -Depth 100 -Compress)
             $refs = Get-TableReferences -Text $text
+            $affectedWorkbookTables = @($refs | Where-Object { $_ -in $knownDefenderTables })
             $artifacts.Add([pscustomobject]@{
                 SubscriptionId = $subscriptionId
                 Workspace = ''
@@ -448,15 +449,14 @@ foreach ($subscription in $subscriptions) {
                 Name = $workbook.name
                 ResourceId = $workbook.id
                 Enabled = $true
-                Status = 'Review for affected Defender XDR table references; update to Advanced Hunting if applicable'
-                Tables = (@($refs) -join ';')
+                Status = if ($affectedWorkbookTables.Count -gt 0) { 'Affected Defender XDR table reference detected; Advanced Hunting review required' } else { 'No affected Defender XDR table detected; no script-based change inferred'}
+                Tables = (@($affectedWorkbookTables) -join ';')
                 Query = $text
                 Frequency = ''
                 Period = ''
                 Severity = ''
                 Kind = ''
             })
-            $affectedWorkbookTables = @($refs | Where-Object { $_ -in $knownDefenderTables })
             foreach ($table in $affectedWorkbookTables) {
                 Add-Finding 'High' 'Workbook table dependency' $workbook.name $table 'Update this workbook query to the corresponding Defender XDR Advanced Hunting table and validate the tile, filters, parameters, and RBAC.' 'Workbook JSON explicitly references an affected Defender XDR table.' $workbook.id
             }
@@ -469,6 +469,7 @@ foreach ($subscription in $subscriptions) {
         foreach ($playbook in $playbooks) {
             $text = [string]($playbook.properties | ConvertTo-Json -Depth 100 -Compress)
             $refs = Get-TableReferences -Text $text
+            $affectedPlaybookTables = @($refs | Where-Object { $_ -in $knownDefenderTables })
             $artifacts.Add([pscustomobject]@{
                 SubscriptionId = $subscriptionId
                 Workspace = ''
@@ -476,15 +477,14 @@ foreach ($subscription in $subscriptions) {
                 Name = $playbook.name
                 ResourceId = $playbook.id
                 Enabled = [bool]$playbook.properties.state -eq 'Enabled'
-                Status = 'Review Log Analytics/Azure Monitor queries for affected Defender XDR tables'
-                Tables = (@($refs) -join ';')
+                Status = if ($affectedPlaybookTables.Count -gt 0) { 'Affected Defender XDR table reference detected; query migration review required' } else { 'No affected Defender XDR table detected; no script-based change inferred'}
+                Tables = (@($affectedPlaybookTables) -join ';')
                 Query = $text
                 Frequency = ''
                 Period = ''
                 Severity = ''
                 Kind = ''
             })
-            $affectedPlaybookTables = @($refs | Where-Object { $_ -in $knownDefenderTables })
             foreach ($table in $affectedPlaybookTables) {
                 Add-Finding 'High' 'Playbook table dependency' $playbook.name $table 'If this playbook queries the table through Log Analytics or Azure Monitor Logs, replace the query action with Microsoft Graph Advanced Hunting and validate parsing and downstream actions.' 'Playbook explicitly references an affected Defender XDR table.' $playbook.id
             }

@@ -330,6 +330,7 @@ The report can contain workspace names, resource IDs, rule names, KQL queries, w
 - A successful API response does not by itself guarantee complete migration readiness.
 - Validate every finding against the actual tenant, detection intent, automation, and data availability.
 - A Log Analytics or Azure Monitor dependency is not automatically an ISOC impact. The script flags generic connector use only as low-severity manual review; it flags a workbook or playbook as affected when it detects a known Defender XDR table reference. Validate that reference against the real query.
+- Workbook and Logic App inventory status is based on detected affected-table references. A status of **No affected Defender XDR table detected; no script-based change inferred** means no direct table dependency was found by the script; it does not mean the playbook or workbook requires no review for triggers, incident behavior, permissions, or downstream integrations.
 - HTML and Markdown action-finding tables show only Critical, High, and Medium findings. Low and informational observations remain in the full JSON and CSV data for audit purposes but are excluded from the prioritized recommendation view.
 - DCR findings require an affected Defender XDR table reference or a manual review of DCR streams and transformations. A DCR that processes or routes non-Defender XDR data is not automatically affected by stopping supported XDR table ingestion.
 - Summary-rule findings are limited to summary rules that reference a script-detected affected Defender XDR table.
