@@ -90,7 +90,7 @@ The readiness score is a prioritization aid calculated from the script's finding
 The script does not add Critical, High, or Medium findings for:
 
 - Every analytic rule or every automation rule.
-- Every watchlist or data connector.
+- Every data connector.
 - Generic Log Analytics or Azure Monitor usage without an affected table reference.
 - Saved-search definitions or system-generated Log Management searches.
 - A workbook or playbook that merely uses an incident/alert trigger without a detected affected-table dependency.
@@ -335,7 +335,7 @@ The report can contain workspace names, resource IDs, rule names, KQL queries, w
 - HTML and Markdown action-finding tables show only Critical, High, and Medium findings. Low and informational observations remain in the full JSON and CSV data for audit purposes but are excluded from the prioritized recommendation view.
 - DCR findings require an affected Defender XDR table reference or a manual review of DCR streams and transformations. A DCR that processes or routes non-Defender XDR data is not automatically affected by stopping supported XDR table ingestion.
 - Summary-rule findings are limited to summary rules that reference a script-detected affected Defender XDR table.
-- Automation-rule findings are limited to rules whose JSON contains analytics-rule, alert-rule, or incident-related properties, and are reported as manual review rather than confirmed migration failures.
+- Automation rules are classified in the inventory only. Direct analytic-rule conditions are identified explicitly; alert-triggered and incident-triggered rules are distinguished, but automation rules do not create Critical, High, or Medium migration findings solely from their trigger type.
 - Analytic-rule migration findings require an affected Defender XDR table reference. Scheduling, NRT, and cross-workspace findings may still be relevant for rules that have those structural characteristics, but table-dependent migration is not inferred from unrelated Sentinel rules.
 
 ## Recommended migration sequence
