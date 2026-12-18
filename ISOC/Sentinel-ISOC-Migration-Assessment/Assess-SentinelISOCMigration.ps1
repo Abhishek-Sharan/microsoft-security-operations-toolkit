@@ -119,8 +119,30 @@ function Add-Finding {
         [string] $Table,
         [string] $Recommendation,
         [string] $Evidence,
-        [string] $ResourceId
+        [string] $ResourceId,
+        [string] $Phase,
+        [string] $Owner,
+        [string] $Validation
     )
+    if (-not $Phase) {
+        $Phase = switch -Regex ($Area) {
+            'Analytic|Detection|Hunting|Summary|Table|KQL|NRT|Multi-workspace' { '2. Remediate detections'; break }
+            'Workbook|Playbook|Automation|Watchlist|DCR|KQL|ingestion|Table' { '3. Update dependent content'; break }
+            default { '1. Establish prerequisites' }
+        }
+    }
+    if (-not $Owner) {
+        $Owner = switch -Regex ($Area) {
+            'Analytic|Hunting|Summary|Detection|Table|KQL|NRT|Multi-workspace' { 'Detection Engineering'; break }
+            'Workbook' { 'SOC Reporting'; break }
+            'Playbook|Automation|Watchlist' { 'SOAR Engineering'; break }
+            'DCR|Table|ingestion' { 'Data Engineering'; break }
+            default { 'SOC Platform Owner' }
+        }
+    }
+    if (-not $Validation) {
+        $Validation = 'Complete the recommended update, test in the Defender portal, and document evidence before closing this finding.'
+    }
     $script:findings.Add([pscustomobject]@{
         Severity = $Severity
         Area = $Area
@@ -129,6 +151,9 @@ function Add-Finding {
         Recommendation = $Recommendation
         Evidence = $Evidence
         ResourceId = $ResourceId
+        Phase = $Phase
+        Owner = $Owner
+        Validation = $Validation
     })
 }
 
@@ -517,9 +542,34 @@ $summaryMd = "$reportBase-report.md"
 $artifacts | Sort-Object Type,Workspace,Name | Export-Csv -Path $artifactCsv -NoTypeInformation -Encoding UTF8
 $findings | Sort-Object Severity,Area,Artifact | Export-Csv -Path $findingCsv -NoTypeInformation -Encoding UTF8
 
+$critical = @($findings | Where-Object Severity -eq 'Critical').Count
+$high = @($findings | Where-Object Severity -eq 'High').Count
+$medium = @($findings | Where-Object Severity -eq 'Medium').Count
+$eligibleRules = @($artifacts | Where-Object { $_.Type -eq 'Analytic rule' -and $_.Status -match 'Potentially eligible' }).Count
+$manualRules = @($artifacts | Where-Object { $_.Type -eq 'Analytic rule' -and $_.Status -match 'Manual' }).Count
+
+$cutoverStatus = if ($critical -gt 0) {
+    'BLOCKED - critical migration blockers remain'
+} elseif ($high -gt 0) {
+    'CONDITIONAL - high-risk dependencies require validation'
+} elseif ($errors.Count -gt 0) {
+    'CONDITIONAL - API collection errors require manual confirmation'
+} else {
+    'READY FOR PORTAL VALIDATION'
+}
+
+$actionPlan = @(
+    [pscustomobject]@{ Step=1; Gate='Discovery'; Owner='SOC Platform Owner'; Action='Complete Defender portal SOC optimization review for every Sentinel-enabled workspace.'; ExitCriteria='Every workspace and affected table has an identified owner and migration status.' }
+    [pscustomobject]@{ Step=2; Gate='Access and governance'; Owner='Identity / Defender Platform'; Action='Validate Microsoft Defender Unified RBAC, permissions, and automation identities.'; ExitCriteria='Users, groups, and automation identities can read and operate the required Defender workloads.' }
+    [pscustomobject]@{ Step=3; Gate='Detection migration'; Owner='Detection Engineering'; Action='Migrate eligible rules, manually recreate unavailable rules, and keep original rules enabled during validation.'; ExitCriteria='Custom detections pass alert, entity, timing, severity, and automation comparisons.' }
+    [pscustomobject]@{ Step=4; Gate='Dependent content'; Owner='SOC Reporting / SOAR / Data Engineering'; Action='Update workbooks, hunting queries, playbooks, automation, watchlists, DCRs, CI/CD, and external integrations.'; ExitCriteria='Affected content runs against Defender data and passes end-to-end testing.' }
+    [pscustomobject]@{ Step=5; Gate='Cutover'; Owner='SOC Change Manager'; Action='Complete migrations, resolve or dismiss portal recommendations, and stop table ingestion only after approval.'; ExitCriteria='No critical/high dependency remains and the cutover plan is approved.' }
+)
+
 $fullJson = [pscustomobject]@{
     GeneratedAt = (Get-Date).ToString('o')
     UserConsent = $true
+    CutoverStatus = $cutoverStatus
     Subscriptions = @($scannedSubscriptions)
     SentinelWorkspaceCount = $sentinelWorkspaceIds.Count
     SentinelWorkspaces = @($inventory | Where-Object Type -eq 'Log Analytics workspace')
@@ -534,16 +584,11 @@ $fullJson = [pscustomobject]@{
     }
     Artifacts = @($artifacts)
     Findings = @($findings)
+    ActionPlan = @($actionPlan)
     Errors = @($errors)
 }
 $fullJson | ConvertTo-Json -Depth 100 | Set-Content -Path $artifactJson -Encoding UTF8
 $findings | ConvertTo-Json -Depth 100 | Set-Content -Path $findingJson -Encoding UTF8
-
-$critical = @($findings | Where-Object Severity -eq 'Critical').Count
-$high = @($findings | Where-Object Severity -eq 'High').Count
-$medium = @($findings | Where-Object Severity -eq 'Medium').Count
-$eligibleRules = @($artifacts | Where-Object { $_.Type -eq 'Analytic rule' -and $_.Status -match 'Potentially eligible' }).Count
-$manualRules = @($artifacts | Where-Object { $_.Type -eq 'Analytic rule' -and $_.Status -match 'Manual' }).Count
 
 $md = @()
 $md += '# Microsoft Sentinel to ISOC migration assessment'
@@ -562,6 +607,20 @@ $md += "- Analytic rules needing manual/NRT review: **$manualRules**"
 $md += ''
 $md += '> This script is an assessment aid, not the SOC optimization portal. It cannot confirm portal recommendations or migration eligibility. Use it together with Defender portal SOC optimization.'
 $md += ''
+$md += '## Migration readiness'
+$md += ''
+$md += "**Cutover status:** **$cutoverStatus**"
+$md += ''
+$md += 'Do not stop ingestion until the cutover gate is cleared and all affected workspace content has been validated.'
+$md += ''
+$md += '## Action plan'
+$md += ''
+$md += '| Step | Gate | Owner | Required action | Exit criteria |'
+$md += '|---:|---|---|---|---|'
+foreach ($action in $actionPlan) {
+    $md += "| $($action.Step) | $(Get-MarkdownTableName $action.Gate) | $(Get-MarkdownTableName $action.Owner) | $(Get-MarkdownTableName $action.Action) | $(Get-MarkdownTableName $action.ExitCriteria) |"
+}
+$md += ''
 $md += '## Recommended migration sequence'
 $md += ''
 $md += '1. In the Defender portal, connect every Sentinel workspace and review SOC optimization **Lower Defender data costs** recommendations.'
@@ -574,10 +633,10 @@ $md += '7. Preserve 180+ days of retention for tables that must keep an existing
 $md += ''
 $md += '## Findings'
 $md += ''
-$md += '| Severity | Area | Artifact | Table | Recommendation | Evidence |'
-$md += '|---|---|---|---|---|---|'
+$md += '| Severity | Phase | Owner | Area | Artifact | Table | Required action | Validation / exit evidence |'
+$md += '|---|---|---|---|---|---|---|---|'
 foreach ($finding in ($findings | Sort-Object Severity,Area,Artifact)) {
-    $md += "| $($finding.Severity) | $(Get-MarkdownTableName $finding.Area) | $(Get-MarkdownTableName $finding.Artifact) | $(Get-MarkdownTableName $finding.Table) | $(Get-MarkdownTableName $finding.Recommendation) | $(Get-MarkdownTableName $finding.Evidence) |"
+    $md += "| $($finding.Severity) | $(Get-MarkdownTableName $finding.Phase) | $(Get-MarkdownTableName $finding.Owner) | $(Get-MarkdownTableName $finding.Area) | $(Get-MarkdownTableName $finding.Artifact) | $(Get-MarkdownTableName $finding.Table) | $(Get-MarkdownTableName $finding.Recommendation) | $(Get-MarkdownTableName $finding.Validation) |"
 }
 if ($findings.Count -eq 0) {
     $md += '| Info | Inventory | No findings | - | Add more workspace/API coverage or review SOC optimization manually | No actionable heuristic findings were generated |'
@@ -622,6 +681,9 @@ h2 { border-bottom: 1px solid #ddd; padding-bottom: 6px; }
 .kpi strong { display: block; font-size: 24px; }
 .critical { color: #a80000; } .high { color: #d83b01; } .medium { color: #ffb900; }
 .recommendation { background: #eff6fc; border-left: 4px solid #0078d4; padding: 12px 16px; }
+.blocked { background: #fde7e9; border-left: 4px solid #a80000; padding: 12px 16px; }
+.conditional { background: #fff4ce; border-left: 4px solid #ffb900; padding: 12px 16px; }
+.ready { background: #dff6dd; border-left: 4px solid #107c10; padding: 12px 16px; }
 table { border-collapse: collapse; width: 100%; margin: 10px 0 24px; }
 th { background: #0078d4; color: white; text-align: left; }
 th, td { border: 1px solid #ddd; padding: 8px; vertical-align: top; }
@@ -639,7 +701,7 @@ $scopeHtml = [pscustomobject]@{
 
 $findingView = $findings |
     Sort-Object Severity,Area,Artifact |
-    Select-Object Severity,Area,Artifact,Table,Recommendation,Evidence,ResourceId
+    Select-Object Severity,Phase,Owner,Area,Artifact,Table,Recommendation,Validation,Evidence,ResourceId
 $findingHtml = if ($findingView.Count -gt 0) {
     $findingView | ConvertTo-Html -Fragment
 } else {
@@ -658,6 +720,7 @@ $artifactHtml = if ($artifactView.Count -gt 0) {
 $artifactCounts = $artifacts | Group-Object Type | Sort-Object Name |
     Select-Object @{Name='Artifact type';Expression={$_.Name}},Count
 $artifactCountHtml = $artifactCounts | ConvertTo-Html -Fragment
+$actionPlanHtml = $actionPlan | ConvertTo-Html -Fragment
 
 $errorHtml = if ($errors.Count -gt 0) {
     $errors | ConvertTo-Html -Fragment
@@ -678,8 +741,12 @@ $body += "<div class='kpi medium'><strong>$medium</strong>Medium findings</div>"
 $body += "<div class='kpi'><strong>$eligibleRules</strong>Potential automatic-migration candidates</div>"
 $body += "<div class='kpi'><strong>$manualRules</strong>Manual/NRT review cases</div>"
 $body += '</div>'
+$readinessClass = if ($cutoverStatus -like 'BLOCKED*') { 'blocked' } elseif ($cutoverStatus -like 'CONDITIONAL*') { 'conditional' } else { 'ready' }
+$body += "<div class='$readinessClass'><strong>Cutover status:</strong> $cutoverStatus. Do not stop ingestion until the cutover gate is cleared.</div>"
 $body += '<div class="recommendation"><strong>Important:</strong> This script is an assessment aid, not the SOC optimization portal. It does not confirm portal migration eligibility or ingestion recommendations. Complete the portal validation and stop ingestion only after every affected dependency is updated and tested.</div>'
 
+$body += '<h2>Migration action plan</h2>'
+$body += $actionPlanHtml
 $body += '<h2>Recommended migration sequence</h2>'
 $body += '<ol>'
 $body += '<li>Open Defender portal SOC optimization and review all <strong>Lower Defender data costs</strong> recommendations for the selected workspace.</li>'

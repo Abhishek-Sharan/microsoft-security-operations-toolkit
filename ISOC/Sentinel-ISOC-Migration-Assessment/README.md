@@ -32,6 +32,9 @@ The primary tool, `Assess-SentinelISOCMigration.ps1`, inventories Sentinel conte
 - Inventories workbooks, Logic App playbooks, and data collection rules.
 - Identifies common Defender XDR table and field dependencies.
 - Produces assessment findings for scheduling, cross-workspace queries, NRT detections, automation, workbooks, playbooks, watchlists, JSON columns, and DCRs.
+- Assigns each finding a migration phase, recommended owner, required action, and validation or exit evidence.
+- Calculates a cutover readiness status: **BLOCKED**, **CONDITIONAL**, or **READY FOR PORTAL VALIDATION**.
+- Provides a five-gate execution plan covering discovery, governance, detection migration, dependent content, and cutover.
 - Creates one ZIP package containing the report and supporting inventory files.
 - Removes the temporary report files after the ZIP is created successfully.
 
