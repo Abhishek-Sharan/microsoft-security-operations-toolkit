@@ -38,6 +38,40 @@ The primary tool, `Assess-SentinelISOCMigration.ps1`, inventories Sentinel conte
 - Creates one ZIP package containing the report and supporting inventory files.
 - Removes the temporary report files after the ZIP is created successfully.
 
+### Readiness score
+
+The HTML and Markdown reports include a 0–100 migration readiness score and the five highest-priority Critical, High, or Medium findings.
+
+The score starts at 100 and applies these penalties:
+
+| Item | Penalty |
+| --- | ---: |
+| Critical finding | -15 points |
+| High finding | -5 points |
+| Medium finding | -2 points |
+| API collection error | -3 points |
+
+The calculation is:
+
+```text
+ReadinessScore =
+100
+- (Critical findings × 15)
+- (High findings × 5)
+- (Medium findings × 2)
+- (API collection errors × 3)
+```
+
+The result is limited to a range of 0–100.
+
+| Score | Readiness band | Meaning |
+| --- | --- | --- |
+| 80–100 | **READY FOR FINAL PORTAL VALIDATION** | No script-detected blocker or high-risk item remains, or the remaining findings are informational/low priority. Defender portal and RBAC validation are still required. |
+| 50–79 | **CONDITIONALLY READY — VALIDATION REQUIRED** | Script-detected findings require investigation, remediation, or proof of no migration impact. |
+| 0–49 | **NOT READY — MIGRATION BLOCKERS OR RISK** | Critical or multiple high/medium findings remain. Do not stop ingestion until the issues are resolved or formally accepted. |
+
+The readiness score is a prioritization aid calculated from the script's findings. It is not a Microsoft support determination, migration certification, or proof that ingestion can be stopped. Microsoft Defender SOC optimization recommendations remain the authoritative source for affected tables and workspace content.
+
 ### Sentinel workspace detection
 
 The script considers a workspace Sentinel-enabled when any of the following is true:
