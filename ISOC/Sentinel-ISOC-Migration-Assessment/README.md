@@ -27,7 +27,6 @@ The primary tool, `Assess-SentinelISOCMigration.ps1`, inventories Sentinel conte
 - Enumerates accessible enabled Azure subscriptions.
 - Discovers Sentinel-enabled Log Analytics workspaces.
 - Inventories analytics rules and their KQL queries.
-- Inventories hunting and saved queries.
 - Inventories summary rules, watchlists, automation rules, and data connectors.
 - Inventories workbooks, Logic App playbooks, and data collection rules.
 - Identifies common Defender XDR table and field dependencies.
@@ -96,7 +95,6 @@ The script warns about JSON-string columns on these table and column combination
 | Artifact | Migration considerations |
 | --- | --- |
 | Analytic rules | Automatic migration eligibility, NRT constraints, scheduling, cross-workspace queries, entity mapping, alert behavior, and downstream automation. |
-| Hunting and saved queries | Conversion to Advanced Hunting and removal of workspace-specific or nested-function dependencies. |
 | Summary rules | Whether an equivalent Defender XDR workflow exists. |
 | Watchlists | Re-creation or redesign of reference data and enrichment. |
 | Automation rules | Conversion to Defender alert-triggered or incident-triggered automation where supported. |
@@ -273,7 +271,6 @@ The report can contain workspace names, resource IDs, rule names, KQL queries, w
 - A successful API response does not by itself guarantee complete migration readiness.
 - Validate every finding against the actual tenant, detection intent, automation, and data availability.
 - A Log Analytics or Azure Monitor dependency is not automatically an ISOC impact. The script flags generic connector use only as low-severity manual review; it flags a workbook or playbook as affected when it detects a known Defender XDR table reference. Validate that reference against the real query.
-- Hunting/saved-query entries originate from the Microsoft Sentinel workspace `savedSearches` ARM resource list. They may include built-in, solution-generated, parser, and Log Management saved-search definitions. The script does not determine whether each saved search is enabled, scheduled, or used. Saved-search definitions are included as inventory context and do not generate standalone migration findings. The report shows `Enabled = Unknown` because the saved-search ARM resource does not expose a reliable enabled or usage field.
 - HTML and Markdown action-finding tables show only Critical, High, and Medium findings. Low and informational observations remain in the full JSON and CSV data for audit purposes but are excluded from the prioritized recommendation view.
 - DCR findings require an affected Defender XDR table reference or a manual review of DCR streams and transformations. A DCR that processes or routes non-Defender XDR data is not automatically affected by stopping supported XDR table ingestion.
 - Watchlist findings are not generated only because a watchlist exists. Watchlists require manual dependency review to determine whether migrated detections or playbooks consume them.

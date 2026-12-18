@@ -370,35 +370,6 @@ foreach ($subscription in $subscriptions) {
             }
         }
 
-        $savedSearches = Invoke-ArmList -Uri "https://management.azure.com$workspaceId/savedSearches?api-version=2020-08-01"
-        foreach ($saved in $savedSearches) {
-            $props = $saved.properties
-            $query = [string]$props.query
-            $refs = Get-TableReferences -Text $query
-            $category = [string]$props.category
-            $displayName = [string]$props.displayName
-            $isSystemGenerated = ($saved.name -match '^LogManagement\(') -or
-                                 ($category -match '(?i)Log Management|Azure Monitor') -or
-                                 ($displayName -match '(?i)^Log Management')
-            $artifacts.Add([pscustomobject]@{
-                SubscriptionId = $subscriptionId
-                Workspace = $workspaceName
-                Type = 'Hunting/saved query definition'
-                Name = $saved.name
-                ResourceId = $saved.id
-                Enabled = 'Unknown'
-                Status = if ($isSystemGenerated) { 'Built-in or solution-generated saved-search definition; execution/usage state not determined' } else { 'Saved-search definition; execution/usage state not determined' }
-                Tables = (@($refs) -join ';')
-                Query = $query
-                Frequency = ''
-                Period = ''
-                Severity = ''
-                Kind = ''
-                Category = $category
-                SystemGenerated = $isSystemGenerated
-                UsageKnown = $false
-            })
-        }
 
         $summaryRules = Invoke-ArmList -Uri "https://management.azure.com$base/summaryRules?api-version=$baseApi"
         foreach ($rule in $summaryRules) {
@@ -580,8 +551,6 @@ $high = @($findings | Where-Object Severity -eq 'High').Count
 $medium = @($findings | Where-Object Severity -eq 'Medium').Count
 $eligibleRules = @($artifacts | Where-Object { $_.Type -eq 'Analytic rule' -and $_.Status -match 'Potentially eligible' }).Count
 $manualRules = @($artifacts | Where-Object { $_.Type -eq 'Analytic rule' -and $_.Status -match 'Manual' }).Count
-$savedDefinitionCount = @($artifacts | Where-Object { $_.Type -eq 'Hunting/saved query definition' }).Count
-$systemSavedDefinitionCount = @($artifacts | Where-Object { $_.Type -eq 'Hunting/saved query definition' -and $_.SystemGenerated }).Count
 
 $cutoverStatus = if ($critical -gt 0) {
     'BLOCKED - critical migration blockers remain'
@@ -635,7 +604,6 @@ $md += '## Executive summary'
 $md += ''
 $md += "- Sentinel-enabled workspaces discovered: **$($sentinelWorkspaceIds.Count)**"
 $md += "- Artifacts inventoried: **$($artifacts.Count)**"
-$md += "- Hunting/saved-query definitions inventoried: **$savedDefinitionCount** ($systemSavedDefinitionCount marked as system or solution generated)"
 $md += "- Critical findings: **$critical**"
 $md += "- High findings: **$high**"
 $md += "- Medium findings: **$medium**"
@@ -644,7 +612,6 @@ $md += "- Analytic rules needing manual/NRT review: **$manualRules**"
 $md += ''
 $md += '> This script is an assessment aid, not the SOC optimization portal. It cannot confirm portal recommendations or migration eligibility. Use it together with Defender portal SOC optimization.'
 $md += '> A Log Analytics or Azure Monitor dependency is only actionable when it explicitly uses an affected Defender XDR table or a cross-workspace design that blocks custom-detection migration.'
-$md += '> Hunting/saved-query definitions are inventory records only. The script does not collect query execution or usage telemetry, so saved-search definitions do not generate migration findings unless separately identified in the Defender portal or by an active migration dependency review.'
 $md += ''
 $md += '## Migration readiness'
 $md += ''
@@ -751,7 +718,7 @@ $findingHtml = if ($findingView.Count -gt 0) {
 
 $artifactView = $artifacts |
     Sort-Object Type,Workspace,Name |
-    Select-Object SubscriptionId,Workspace,Type,Name,Enabled,Status,Tables,Category,SystemGenerated,UsageKnown,Frequency,Period,Severity,Kind,ResourceId
+    Select-Object SubscriptionId,Workspace,Type,Name,Enabled,Status,Tables,Frequency,Period,Severity,Kind,ResourceId
 $artifactHtml = if ($artifactView.Count -gt 0) {
     $artifactView | ConvertTo-Html -Fragment
 } else {
@@ -776,7 +743,6 @@ $body += '<h2>Executive summary</h2>'
 $body += '<div class="kpis">'
 $body += "<div class='kpi'><strong>$($sentinelWorkspaceIds.Count)</strong>Sentinel workspaces discovered</div>"
 $body += "<div class='kpi'><strong>$($artifacts.Count)</strong>Artifacts inventoried</div>"
-$body += "<div class='kpi'><strong>$savedDefinitionCount</strong>Saved-query definitions inventoried</div>"
 $body += "<div class='kpi critical'><strong>$critical</strong>Critical findings</div>"
 $body += "<div class='kpi high'><strong>$high</strong>High findings</div>"
 $body += "<div class='kpi medium'><strong>$medium</strong>Medium findings</div>"
@@ -787,7 +753,6 @@ $readinessClass = if ($cutoverStatus -like 'BLOCKED*') { 'blocked' } elseif ($cu
 $body += "<div class='$readinessClass'><strong>Cutover status:</strong> $cutoverStatus. Do not stop ingestion until the cutover gate is cleared.</div>"
 $body += '<div class="recommendation"><strong>Important:</strong> This script is an assessment aid, not the SOC optimization portal. It does not confirm portal migration eligibility or ingestion recommendations. Complete the portal validation and stop ingestion only after every affected dependency is updated and tested.</div>'
 $body += '<div class="recommendation"><strong>Recommendation accuracy:</strong> Log Analytics and Azure Monitor dependencies remain usable unless they consume a Defender XDR table whose ingestion is stopped. Generic connector or query use is therefore reported only as a low-severity manual review or omitted when no table dependency is detected.</div>'
-$body += "<div class='recommendation'><strong>Saved-query inventory:</strong> $savedDefinitionCount saved-search definitions were found, including $systemSavedDefinitionCount marked as system or solution generated. These entries are stored in the inventory only; this script cannot determine whether a saved query is active or used, and they do not generate standalone migration findings.</div>"
 
 $body += '<h2>Migration action plan</h2>'
 $body += $actionPlanHtml
