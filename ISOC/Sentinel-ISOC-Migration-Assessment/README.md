@@ -1,5 +1,7 @@
 # Microsoft Sentinel to ISOC migration assessment
 
+> **Disclaimer:** This project is provided for educational and demonstration purposes only. The scripts and examples are provided **"as is"**, without warranties or guarantees of any kind. The author and contributors are not liable for damage, data loss, or other consequences resulting from execution or use. Test in a controlled environment before production use and validate all Azure permissions, resource changes, report handling, and migration outcomes.
+
 This folder contains read-only and assessment tools for planning a migration from Microsoft Sentinel to the Integrated Security Operations Center (ISOC) model in Microsoft Defender.
 
 The primary tool, `Assess-SentinelISOCMigration.ps1`, inventories Sentinel content and identifies likely migration dependencies across all accessible enabled Azure subscriptions.
@@ -264,10 +266,3 @@ Run `LogicAppsUsingXdrTables.arg.kql` in Azure Resource Graph Explorer.
 
 It identifies Logic App workflows whose workflow definitions contain known Defender XDR table names.
 
-## Disclaimer
-
-This project is provided for educational and demonstration purposes only.
-
-The scripts and examples are provided **"as is"**, without warranties or guarantees of any kind. The author and contributors are not liable for damage, data loss, or other consequences resulting from execution or use.
-
-Test in a controlled environment before production use and validate all Azure permissions, resource changes, report handling, and migration outcomes.
