@@ -27,10 +27,10 @@ The primary tool, `Assess-SentinelISOCMigration.ps1`, inventories Sentinel conte
 - Enumerates accessible enabled Azure subscriptions.
 - Discovers Sentinel-enabled Log Analytics workspaces.
 - Inventories analytics rules and their KQL queries.
-- Inventories summary rules, watchlists, automation rules, and data connectors.
+- Inventories summary rules, automation rules, and data connectors.
 - Inventories workbooks, Logic App playbooks, and data collection rules.
 - Identifies common Defender XDR table and field dependencies.
-- Produces assessment findings for scheduling, cross-workspace queries, NRT detections, automation, workbooks, playbooks, watchlists, JSON columns, and DCRs.
+- Produces assessment findings for scheduling, cross-workspace queries, NRT detections, automation, workbooks, playbooks, JSON columns, and DCRs.
 - Assigns each finding a migration phase, recommended owner, required action, and validation or exit evidence.
 - Calculates a cutover readiness status: **BLOCKED**, **CONDITIONAL**, or **READY FOR PORTAL VALIDATION**.
 - Calculates a transparent 0–100 readiness score and shows the five highest-priority Critical, High, or Medium findings at the top of the report.
@@ -131,7 +131,6 @@ The script warns about JSON-string columns on these table and column combination
 | --- | --- |
 | Analytic rules | Automatic migration eligibility, NRT constraints, scheduling, cross-workspace queries, entity mapping, alert behavior, and downstream automation. |
 | Summary rules | Whether an equivalent Defender XDR workflow exists. |
-| Watchlists | Re-creation or redesign of reference data and enrichment. |
 | Automation rules | Conversion to Defender alert-triggered or incident-triggered automation where supported. |
 | Data connectors | Whether ingestion remains necessary outside supported Defender XDR tables. |
 | Workbooks | Replacement of Log Analytics queries with Advanced Hunting queries and validation of tiles, parameters, filters, and RBAC. |
@@ -233,7 +232,7 @@ Start with the HTML report in the ZIP package. Review findings in this order:
 
 1. **Critical findings** - likely migration blockers such as cross-workspace KQL.
 2. **High findings** - scheduling, NRT, automation, workbook, playbook, and DCR dependencies.
-3. **Medium findings** - watchlists, JSON conversion, summary rules, and review items.
+3. **Medium findings** - JSON conversion, summary rules, and review items.
 4. **Low and informational findings** - table and field dependencies that require context.
 
 For each analytic rule:
@@ -308,7 +307,6 @@ The report can contain workspace names, resource IDs, rule names, KQL queries, w
 - A Log Analytics or Azure Monitor dependency is not automatically an ISOC impact. The script flags generic connector use only as low-severity manual review; it flags a workbook or playbook as affected when it detects a known Defender XDR table reference. Validate that reference against the real query.
 - HTML and Markdown action-finding tables show only Critical, High, and Medium findings. Low and informational observations remain in the full JSON and CSV data for audit purposes but are excluded from the prioritized recommendation view.
 - DCR findings require an affected Defender XDR table reference or a manual review of DCR streams and transformations. A DCR that processes or routes non-Defender XDR data is not automatically affected by stopping supported XDR table ingestion.
-- Watchlist findings are not generated only because a watchlist exists. Watchlists require manual dependency review to determine whether migrated detections or playbooks consume them.
 - Summary-rule findings are limited to summary rules that reference a script-detected affected Defender XDR table.
 - Automation-rule findings are limited to rules whose JSON contains analytics-rule, alert-rule, or incident-related properties, and are reported as manual review rather than confirmed migration failures.
 - Analytic-rule migration findings require an affected Defender XDR table reference. Scheduling, NRT, and cross-workspace findings may still be relevant for rules that have those structural characteristics, but table-dependent migration is not inferred from unrelated Sentinel rules.
@@ -320,7 +318,7 @@ The report can contain workspace names, resource IDs, rule names, KQL queries, w
 3. Update Microsoft Defender Unified RBAC.
 4. Update analytics rules with automatic migration or manual conversion.
 5. Validate custom detections and alert compatibility.
-6. Update workbooks, queries, playbooks, automation rules, watchlists, DCRs, CI/CD, and external integrations.
+6. Update workbooks, queries, playbooks, automation rules, DCRs, CI/CD, and external integrations.
 7. Complete migration for validated detections.
 8. Keep DCR-dependent tables at 180+ days or move logic to Defender.
 9. Stop Defender XDR table ingestion only after all recommendations and dependencies are resolved.

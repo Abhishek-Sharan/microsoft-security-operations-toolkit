@@ -3,8 +3,8 @@
 Assesses Microsoft Sentinel content for migration to the Integrated Security Operations Center (ISOC) model.
 
 .DESCRIPTION
-Inventories Sentinel analytics rules, hunting queries, workbooks, Logic App playbooks,
-automation rules, watchlists, data connectors, summary rules, and data collection rules.
+Inventories Sentinel analytics rules, workbooks, Logic App playbooks,
+automation rules, data connectors, summary rules, and data collection rules.
 It identifies query references to Defender XDR tables and produces action-oriented findings
 for manual/automatic custom-detection migration.
 
@@ -137,7 +137,7 @@ function Add-Finding {
     if (-not $Phase) {
         $Phase = switch -Regex ($Area) {
             'Analytic|Detection|Hunting|Summary|Table|KQL|NRT|Multi-workspace' { '2. Remediate detections'; break }
-            'Workbook|Playbook|Automation|Watchlist|DCR|KQL|ingestion|Table' { '3. Update dependent content'; break }
+            'Workbook|Playbook|Automation|DCR|KQL|ingestion|Table' { '3. Update dependent content'; break }
             default { '1. Establish prerequisites' }
         }
     }
@@ -145,7 +145,7 @@ function Add-Finding {
         $Owner = switch -Regex ($Area) {
             'Analytic|Hunting|Summary|Detection|Table|KQL|NRT|Multi-workspace' { 'Detection Engineering'; break }
             'Workbook' { 'SOC Reporting'; break }
-            'Playbook|Automation|Watchlist' { 'SOAR Engineering'; break }
+            'Playbook|Automation' { 'SOAR Engineering'; break }
             'DCR|Table|ingestion' { 'Data Engineering'; break }
             default { 'SOC Platform Owner' }
         }
@@ -173,7 +173,7 @@ function Get-TableReferences {
     $names = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
     $candidateNames = @($knownDefenderTables) + @($directTableAliases.Keys) +
         @('SecurityAlert','SecurityIncident','BehaviorAnalytics','ADAssessmentRecommendation',
-          'Watchlist','ThreatIntelIndicators','CommonSecurityLog','Syslog','AzureActivity')
+          'ThreatIntelIndicators','CommonSecurityLog','Syslog','AzureActivity')
     $patterns = @($candidateNames | ForEach-Object { [regex]::Escape($_) })
     $patterns += '_Im_[A-Za-z0-9_]+','_Im[A-Za-z0-9_]+','[A-Za-z]+_CL'
     foreach ($pattern in $patterns) {
@@ -395,25 +395,6 @@ foreach ($subscription in $subscriptions) {
             }
         }
 
-        $watchlists = Invoke-ArmList -Uri "https://management.azure.com$base/watchlists?api-version=$baseApi"
-        foreach ($watchlist in $watchlists) {
-            $artifacts.Add([pscustomobject]@{
-                SubscriptionId = $subscriptionId
-                Workspace = $workspaceName
-                Type = 'Watchlist'
-                Name = $watchlist.name
-                ResourceId = $watchlist.id
-                Enabled = $true
-                Status = 'Manual dependency review: recreate only if this watchlist is used by migrated detections'
-                Tables = ''
-                Query = ''
-                Frequency = ''
-                Period = ''
-                Severity = ''
-                Kind = ''
-            })
-        }
-
         $automationRules = Invoke-ArmList -Uri "https://management.azure.com$base/automationRules?api-version=$baseApi"
         foreach ($rule in $automationRules) {
             $artifacts.Add([pscustomobject]@{
@@ -598,7 +579,7 @@ $actionPlan = @(
     [pscustomobject]@{ Step=1; Gate='Discovery'; Owner='SOC Platform Owner'; Action='Complete Defender portal SOC optimization review for every Sentinel-enabled workspace.'; ExitCriteria='Every workspace and affected table has an identified owner and migration status.' }
     [pscustomobject]@{ Step=2; Gate='Access and governance'; Owner='Identity / Defender Platform'; Action='Validate Microsoft Defender Unified RBAC, permissions, and automation identities.'; ExitCriteria='Users, groups, and automation identities can read and operate the required Defender workloads.' }
     [pscustomobject]@{ Step=3; Gate='Detection migration'; Owner='Detection Engineering'; Action='Migrate eligible rules, manually recreate unavailable rules, and keep original rules enabled during validation.'; ExitCriteria='Custom detections pass alert, entity, timing, severity, and automation comparisons.' }
-    [pscustomobject]@{ Step=4; Gate='Dependent content'; Owner='SOC Reporting / SOAR / Data Engineering'; Action='Update workbooks, hunting queries, playbooks, automation, watchlists, DCRs, CI/CD, and external integrations.'; ExitCriteria='Affected content runs against Defender data and passes end-to-end testing.' }
+    [pscustomobject]@{ Step=4; Gate='Dependent content'; Owner='SOC Reporting / SOAR / Data Engineering'; Action='Update workbooks, hunting queries, playbooks, automation, DCRs, CI/CD, and external integrations.'; ExitCriteria='Affected content runs against Defender data and passes end-to-end testing.' }
     [pscustomobject]@{ Step=5; Gate='Cutover'; Owner='SOC Change Manager'; Action='Complete migrations, resolve or dismiss portal recommendations, and stop table ingestion only after approval.'; ExitCriteria='No critical/high dependency remains and the cutover plan is approved.' }
 )
 
@@ -683,7 +664,7 @@ $md += ''
 $md += '1. In the Defender portal, connect every Sentinel workspace and review SOC optimization **Lower Defender data costs** recommendations.'
 $md += '2. Update Microsoft Defender Unified RBAC before changing ingestion.'
 $md += '3. Update analytics rules: use automatic migration for eligible rules, manually recreate blockers, and keep originals enabled during validation.'
-$md += '4. Update workbooks, saved/hunting queries, Logic App playbooks, DCR transformations, watchlist enrichment, automation rules, and CI/CD deployments.'
+$md += '4. Update workbooks, saved/hunting queries, Logic App playbooks, DCR transformations, automation rules, and CI/CD deployments.'
 $md += '5. Compare custom-detection alert volume, timing, severity, entities, #EVAL evaluation alerts, and downstream automation.'
 $md += '6. Complete migration for validated detections. After all recommendations are resolved, stop ingestion for supported Defender XDR tables.'
 $md += '7. Preserve 180+ days of retention for tables that must keep an existing DCR/filter/split rule working.'
@@ -823,7 +804,7 @@ $body += '<li>Open Defender portal SOC optimization and review all <strong>Lower
 $body += '<li>Before changing ingestion, update Microsoft Defender Unified RBAC for users, groups, and automation identities.</li>'
 $body += '<li>Start with eligible analytic rules. In the portal migration tool, validate alert volume, timing, severity, entities, titles, #EVAL alerts, and downstream automation before completing migration.</li>'
 $body += '<li>For ineligible rules, manually recreate them as custom detections, redesigning cross-workspace queries and unsupported scheduling or correlation behavior.</li>'
-$body += '<li>Update workbooks, saved and hunting queries, Logic App playbooks, automation rules, watchlists, DCR transformations, CI/CD code, and external integrations.</li>'
+$body += '<li>Update workbooks, saved and hunting queries, Logic App playbooks, automation rules, DCR transformations, CI/CD code, and external integrations.</li>'
 $body += '<li>Keep original analytics rules enabled during validation. Complete migration only for detections that passed evaluation.</li>'
 $body += '<li>Keep tables with active DCR/filter/split requirements at 180+ days, or move the transformation logic to Defender. Stop ingestion only after all recommendations are resolved.</li>'
 $body += '</ol>'
