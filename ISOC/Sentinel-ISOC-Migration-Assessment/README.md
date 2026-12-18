@@ -55,10 +55,13 @@ The script uses the following table names as a Defender XDR table-reference heur
 | Table category | Table names |
 | --- | --- |
 | Alerts and evidence | `AlertEvidence`, `AlertInfo` |
-| Cloud app activity | `CloudAppEvents` |
-| Device activity | `DeviceEvents`, `DeviceFileEvents`, `DeviceInfo`, `DeviceLogonEvents`, `DeviceNetworkEvents`, `DeviceNetworkInfo`, `DeviceProcessEvents`, `DeviceRegistryEvents` |
-| Email activity | `EmailAttachmentInfo`, `EmailEvents`, `EmailPostDeliveryEvents`, `EmailUrlInfo`, `UrlClickEvents` |
-| Identity | `IdentityDirectoryEvents`, `IdentityInfo`, `IdentityLogonEvents`, `IdentityQueryEvents`, `AADSignInEventsBeta`, `AADSpnSignInEventsBeta`, `AADUserRiskEvents` |
+| Azure Activity | `AzureActivity` |
+| Behavior | `BehaviorEntities`, `BehaviorInfo` |
+| Defender for Cloud | `BehaviorInfo`, `BehaviorEntities`, `CloudStorageEvents`, `CloudStorageAggregatedEventsV2`, `CloudPolicyEnforcementEvents`, `CloudKeyVaultEvents`, `CloudKeyVaultRawEvents`, `CloudHttpIncomingEvents`, `CloudProcessEvents`, `CloudStorageAggregatedEvents`, `CloudAuditEvents`, `CloudDnsEvents` |
+| Defender for Cloud Apps | `CloudAppEvents`, `OAuthAppInfo` |
+| Defender for Endpoint | `DeviceEvents`, `DeviceFileCertificateInfo`, `DeviceFileEvents`, `DeviceImageLoadEvents`, `DeviceInfo`, `DeviceLogonEvents`, `DeviceNetworkEvents`, `DeviceNetworkInfo`, `DeviceProcessEvents`, `DeviceRegistryEvents`, `DisruptionAndResponseEvents` |
+| Defender for Identity | `IdentityAccountInfo`, `IdentityDirectoryEvents`, `IdentityEvents`, `IdentityInfo`, `IdentityLogonEvents`, `IdentityQueryEvents`, `AADSignInEventsBeta`, `AADSpnSignInEventsBeta`, `AADUserRiskEvents` |
+| Defender for Office 365 | `CallActivityEvents`, `CampaignInfo`, `EmailAttachmentInfo`, `EmailEvents`, `EmailPostDeliveryEvents`, `EmailUrlInfo`, `FileMaliciousContentInfo`, `MessageEvents`, `MessagePostDeliveryEvents`, `MessageUrlInfo`, `UrlClickEvents` |
 | Exposure and graph | `ExposureGraphEdges`, `ExposureGraphNodes` |
 
 The script also recognizes these Microsoft Sentinel table aliases when identifying possible Defender XDR equivalents:

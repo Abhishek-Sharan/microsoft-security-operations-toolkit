@@ -47,12 +47,22 @@ if ($consent -notmatch '(?i)^(Y|Yes)$') {
 }
 
 $knownDefenderTables = @(
-    'AlertEvidence','AlertInfo','CloudAppEvents','DeviceEvents','DeviceFileEvents',
-    'DeviceInfo','DeviceLogonEvents','DeviceNetworkEvents','DeviceNetworkInfo',
-    'DeviceProcessEvents','DeviceRegistryEvents','EmailAttachmentInfo','EmailEvents',
-    'EmailPostDeliveryEvents','EmailUrlInfo','IdentityDirectoryEvents','IdentityInfo',
-    'IdentityLogonEvents','IdentityQueryEvents','AADSignInEventsBeta','AADSpnSignInEventsBeta',
-    'AADUserRiskEvents','ExposureGraphEdges','ExposureGraphNodes','UrlClickEvents'
+    'AlertEvidence','AlertInfo','AzureActivity',
+    'BehaviorEntities','BehaviorInfo',
+    'CloudStorageEvents','CloudStorageAggregatedEventsV2','CloudPolicyEnforcementEvents',
+    'CloudKeyVaultEvents','CloudKeyVaultRawEvents','CloudHttpIncomingEvents','CloudProcessEvents',
+    'CloudStorageAggregatedEvents','CloudAuditEvents','CloudDnsEvents',
+    'CloudAppEvents','OAuthAppInfo',
+    'DeviceEvents','DeviceFileCertificateInfo','DeviceFileEvents','DeviceImageLoadEvents','DeviceInfo',
+    'DeviceLogonEvents','DeviceNetworkEvents','DeviceNetworkInfo','DeviceProcessEvents',
+    'DeviceRegistryEvents','DisruptionAndResponseEvents',
+    'IdentityAccountInfo','IdentityDirectoryEvents','IdentityEvents','IdentityInfo',
+    'IdentityLogonEvents','IdentityQueryEvents',
+    'CallActivityEvents','CampaignInfo','EmailAttachmentInfo','EmailEvents','EmailPostDeliveryEvents',
+    'EmailUrlInfo','FileMaliciousContentInfo','MessageEvents','MessagePostDeliveryEvents',
+    'MessageUrlInfo','UrlClickEvents',
+    'AADSignInEventsBeta','AADSpnSignInEventsBeta','AADUserRiskEvents',
+    'ExposureGraphEdges','ExposureGraphNodes'
 )
 
 $jsonTableColumns = @{
