@@ -48,6 +48,46 @@ The script considers a workspace Sentinel-enabled when any of the following is t
 
 A Log Analytics workspace that does not pass these checks is not assessed.
 
+### Defender XDR table names detected by the script
+
+The script uses the following table names as a Defender XDR table-reference heuristic. These names are used to identify possible workbooks, playbooks, analytic rules, hunting queries, DCRs, and other content that may require review before Defender XDR table ingestion is stopped.
+
+| Table category | Table names |
+| --- | --- |
+| Alerts and evidence | `AlertEvidence`, `AlertInfo` |
+| Cloud app activity | `CloudAppEvents` |
+| Device activity | `DeviceEvents`, `DeviceFileEvents`, `DeviceInfo`, `DeviceLogonEvents`, `DeviceNetworkEvents`, `DeviceNetworkInfo`, `DeviceProcessEvents`, `DeviceRegistryEvents` |
+| Email activity | `EmailAttachmentInfo`, `EmailEvents`, `EmailPostDeliveryEvents`, `EmailUrlInfo`, `UrlClickEvents` |
+| Identity | `IdentityDirectoryEvents`, `IdentityInfo`, `IdentityLogonEvents`, `IdentityQueryEvents`, `AADSignInEventsBeta`, `AADSpnSignInEventsBeta`, `AADUserRiskEvents` |
+| Exposure and graph | `ExposureGraphEdges`, `ExposureGraphNodes` |
+
+The script also recognizes these Microsoft Sentinel table aliases when identifying possible Defender XDR equivalents:
+
+| Microsoft Sentinel or workspace table | Possible Defender XDR equivalents |
+| --- | --- |
+| `SecurityAlert` | `AlertInfo`, `AlertEvidence` |
+| `SigninLogs` | `AADSignInEventsBeta` |
+| `AuditLogs` | `CloudAppEvents` |
+| `OfficeActivity` | `CloudAppEvents` |
+
+This is a targeted heuristic list, not a complete list of every Microsoft Sentinel or Defender XDR table. Microsoft updates table availability and schemas based on tenant configuration and licensing. Always confirm the exact affected-table recommendation and Advanced Hunting schema in the Microsoft Defender portal.
+
+### JSON columns with special conversion guidance
+
+The script warns about JSON-string columns on these table and column combinations:
+
+| Table | Columns that may require `todynamic()` or `tostring()` |
+| --- | --- |
+| `DeviceNetworkInfo` | `ConnectedNetworks`, `DefaultGateways`, `DnsAddresses`, `IPAddresses` |
+| `DeviceNetworkEvents` | `AdditionalFields` |
+| `DeviceProcessEvents` | `AdditionalFields` |
+| `DeviceInfo` | `AdditionalFields`, `LoggedOnUsers` |
+| `DeviceFileEvents` | `AdditionalFields` |
+| `DeviceLogonEvents` | `AdditionalFields` |
+| `DeviceEvents` | `AdditionalFields` |
+| `AlertEvidence` | `AdditionalFields` |
+| `EmailEvents` | `AdditionalFields` |
+
 ### Artifacts assessed
 
 | Artifact | Migration considerations |
