@@ -72,6 +72,31 @@ The result is limited to a range of 0–100.
 
 The readiness score is a prioritization aid calculated from the script's findings. It is not a Microsoft support determination, migration certification, or proof that ingestion can be stopped. Microsoft Defender SOC optimization recommendations remain the authoritative source for affected tables and workspace content.
 
+### Finding severity classification
+
+| Severity | Script condition | Resulting guidance |
+| --- | --- | --- |
+| **Critical** | An analytic rule both uses `workspace()` or a cross-workspace union and references a script-detected affected Defender XDR table. | Treat as a likely migration blocker. Redesign the detection for one tenant/local Defender XDR data or retain the Sentinel rule until a supported alternative is validated. |
+| **High** | An analytic rule has unsupported scheduling or NRT/Continuous constraints and references an affected Defender XDR table. | Review scheduling, lookback, frequency, operators, and table support. Map to the closest custom-detection frequency or redesign. |
+| **High** | A workbook query explicitly references an affected Defender XDR table. | Update the query/data source to Advanced Hunting and validate tiles, filters, parameters, and Defender Unified RBAC. |
+| **High** | A playbook explicitly references an affected Defender XDR table. | If the playbook reads that table through Log Analytics or Azure Monitor Logs, replace the query action with Microsoft Graph Advanced Hunting and validate authentication, response parsing, and downstream actions. |
+| **High** | A DCR explicitly references an affected Defender XDR table. | Verify DCR streams and transformations. Keep the table at 180+ days if the DCR must continue, or move the transformation logic to Defender. |
+| **Medium** | An eligible analytic rule references an affected Defender XDR table and passes the script's basic cross-workspace/schedule checks. | Evaluate the rule with the SOC optimization migration tool and compare alerts, entities, timing, severity, and automation before completing migration. |
+| **Medium** | An affected table and matching JSON-sensitive column are referenced in an analytic-rule query. | Add `todynamic()` or `tostring()` conversions where required and validate the rewritten query. |
+| **Medium** | A summary rule references an affected Defender XDR table. | Document the aggregation and determine whether an Advanced Hunting workflow or retained ingestion is required. |
+| **Low** | A workbook contains workspace KQL but no script-detected affected Defender XDR table. | Manual verification only. Workspace or Log Analytics use alone is not proof of migration impact. |
+| **Info** | An analytic rule directly references a covered Defender XDR table but no higher-severity scheduling, NRT, or cross-workspace condition was detected. | Record as a table dependency and validate it in the Defender portal. It is context, not a confirmed portal recommendation. |
+
+The script does not add Critical, High, or Medium findings for:
+
+- Every analytic rule or every automation rule.
+- Every watchlist or data connector.
+- Generic Log Analytics or Azure Monitor usage without an affected table reference.
+- Saved-search definitions or system-generated Log Management searches.
+- A workbook or playbook that merely uses an incident/alert trigger without a detected affected-table dependency.
+
+Only Critical, High, and Medium findings are displayed in the HTML and Markdown action-finding tables. Low and Informational findings are retained in the JSON/CSV outputs for audit context, but they are excluded from the prioritized view.
+
 ### Sentinel workspace detection
 
 The script considers a workspace Sentinel-enabled when any of the following is true:
