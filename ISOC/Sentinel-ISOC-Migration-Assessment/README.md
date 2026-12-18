@@ -1,6 +1,8 @@
 # Microsoft Sentinel to ISOC migration assessment
 
 > **Disclaimer:** This project is provided for educational and demonstration purposes only. The scripts and examples are provided **"as is"**, without warranties or guarantees of any kind. The author and contributors are not liable for damage, data loss, or other consequences resulting from execution or use. Test in a controlled environment before production use and validate all Azure permissions, resource changes, report handling, and migration outcomes.
+>
+> **Incubation status:** This script is currently in incubation and may require further improvements and refinements based on testing and user feedback. Validate every result against the Microsoft Defender portal, SOC optimization recommendations, and your tenant configuration before making migration decisions.
 
 This folder contains read-only and assessment tools for planning a migration from Microsoft Sentinel to the Integrated Security Operations Center (ISOC) model in Microsoft Defender.
 
