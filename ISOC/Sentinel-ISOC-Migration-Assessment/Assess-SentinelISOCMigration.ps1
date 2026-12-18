@@ -341,7 +341,9 @@ foreach ($subscription in $subscriptions) {
             })
 
             if ($crossWorkspace) {
-                Add-Finding 'Critical' 'Analytic rule' $rule.name '' 'Do not rely on automatic migration; redesign for one local Defender XDR tenant or retain the Sentinel rule.' 'Query contains workspace() or a cross-workspace union.' $rule.id
+                if ($affectedRuleTables.Count -gt 0) {
+                    Add-Finding 'Critical' 'Analytic rule' $rule.name (@($affectedRuleTables) -join ';') 'Do not rely on automatic migration; redesign for one local Defender XDR tenant or retain the Sentinel rule.' 'Query contains workspace() or a cross-workspace union and references an affected Defender XDR table.' $rule.id
+                }
             }
             elseif ($unsupportedSchedule -and $affectedRuleTables.Count -gt 0) {
                 Add-Finding 'High' 'Analytic rule' $rule.name '' "Map the query to the closest custom-detection frequency (Continuous/NRT, hourly, 3-hour, 12-hour, or 24-hour)." "Current frequency $frequency is not represented directly by custom detections." $rule.id
@@ -358,8 +360,13 @@ foreach ($subscription in $subscriptions) {
                     Add-Finding 'Info' 'Table dependency' $rule.name $table 'Plan to validate the query against the corresponding Advanced Hunting table and update JSON/field references.' 'Analytic rule query directly references a Defender XDR table.' $rule.id
                 }
             }
-            if ($jsonTableColumns.Keys | Where-Object { $query -match "(?i)$_" -and $query -match '(?i)AdditionalFields|ConnectedNetworks|DefaultGateways|DnsAddresses|IPAddresses|LoggedOnUsers' }) {
-                Add-Finding 'Medium' 'KQL conversion' $rule.name '' 'Parse JSON-string columns with todynamic(); use tostring() for text comparisons.' 'The query may reference JSON columns that require explicit conversion.' $rule.id
+            foreach ($table in $affectedRuleTables) {
+                if ($jsonTableColumns.ContainsKey($table)) {
+                    $matchingColumns = @($jsonTableColumns[$table] | Where-Object { $query -match "(?i)\b$_\b" })
+                    if ($matchingColumns.Count -gt 0) {
+                        Add-Finding 'Medium' 'KQL conversion' $rule.name $table "Parse JSON-string columns with todynamic(); use tostring() for text comparisons. Affected columns: $($matchingColumns -join ', ')." "The affected table $table is referenced and the rule query contains JSON-sensitive columns." $rule.id
+                    }
+                }
             }
         }
 
@@ -453,10 +460,6 @@ foreach ($subscription in $subscriptions) {
                 Severity = ''
                 Kind = ''
             })
-            $automationText = [string]($rule.properties | ConvertTo-Json -Depth 100 -Compress)
-            if ($automationText -match '(?i)Analytic.*Rule|Alert.*Rule|Incident') {
-                Add-Finding 'Low' 'Automation dependency' $rule.name '' 'Verify whether this rule is triggered by or conditioned on Sentinel analytics-rule incidents. Recreate affected incident/alert-triggered automation in Defender.' 'Automation rule JSON contains analytics-rule, alert-rule, or incident-related properties.' $rule.id
-            }
         }
 
         $dataConnectors = Invoke-ArmList -Uri "https://management.azure.com$base/dataConnectors?api-version=$baseApi"
@@ -533,12 +536,6 @@ foreach ($subscription in $subscriptions) {
             foreach ($table in $affectedPlaybookTables) {
                 Add-Finding 'High' 'Playbook table dependency' $playbook.name $table 'If this playbook queries the table through Log Analytics or Azure Monitor Logs, replace the query action with Microsoft Graph Advanced Hunting and validate parsing and downstream actions.' 'Playbook explicitly references an affected Defender XDR table.' $playbook.id
             }
-            if ($affectedPlaybookTables.Count -eq 0 -and $text -match 'azuremonitorlogs|log analytics|LogsQuery') {
-                Add-Finding 'Low' 'Playbook' $playbook.name '' 'Verify manually whether the query reads an affected Defender XDR table. Log Analytics/Azure Monitor Logs use alone does not prove migration impact.' 'Playbook contains a Log Analytics/Azure Monitor query action but no script-detected affected Defender XDR table.' $playbook.id
-            }
-            if ($text -match 'Incident|Alert') {
-                Add-Finding 'Low' 'Playbook automation' $playbook.name '' 'Verify whether the incident/alert trigger is affected by migration. Retain or change the trigger only if it depends on migrated analytics-rule behavior.' 'Playbook JSON contains incident/alert references but no script-detected affected Defender XDR table.' $playbook.id
-            }
         }
 
         $dcrs = Invoke-ArmList -Uri "https://management.azure.com/subscriptions/$subscriptionId/resourceGroups/$rgName/providers/Microsoft.Insights/dataCollectionRules?api-version=2022-06-01"
@@ -614,6 +611,7 @@ $fullJson = [pscustomobject]@{
     Summary = [pscustomobject]@{
         ArtifactCount = $artifacts.Count
         FindingCount = $findings.Count
+        ActionableFindingCount = @($findings | Where-Object Severity -in @('Critical','High','Medium')).Count
         Critical = @($findings | Where-Object Severity -eq 'Critical').Count
         High = @($findings | Where-Object Severity -eq 'High').Count
         Medium = @($findings | Where-Object Severity -eq 'Medium').Count
@@ -677,10 +675,11 @@ $md += ''
 $md += '| Severity | Phase | Owner | Area | Artifact | Table | Required action | Validation / exit evidence |'
 $md += '|---|---|---|---|---|---|---|---|'
 foreach ($finding in ($findings | Sort-Object Severity,Area,Artifact)) {
+    if ($finding.Severity -notin @('Critical','High','Medium')) { continue }
     $md += "| $($finding.Severity) | $(Get-MarkdownTableName $finding.Phase) | $(Get-MarkdownTableName $finding.Owner) | $(Get-MarkdownTableName $finding.Area) | $(Get-MarkdownTableName $finding.Artifact) | $(Get-MarkdownTableName $finding.Table) | $(Get-MarkdownTableName $finding.Recommendation) | $(Get-MarkdownTableName $finding.Validation) |"
 }
-if ($findings.Count -eq 0) {
-    $md += '| Info | Inventory | No findings | - | Add more workspace/API coverage or review SOC optimization manually | No actionable heuristic findings were generated |'
+if (@($findings | Where-Object Severity -in @('Critical','High','Medium')).Count -eq 0) {
+    $md += '| - | - | - | - | - | - | No Critical, High, or Medium findings were generated. Review the Defender portal and inventory before cutover. | - |'
 }
 
 $md += ''
@@ -741,12 +740,13 @@ $scopeHtml = [pscustomobject]@{
 } | ConvertTo-Html -Fragment
 
 $findingView = $findings |
+    Where-Object Severity -in @('Critical','High','Medium') |
     Sort-Object Severity,Area,Artifact |
     Select-Object Severity,Phase,Owner,Area,Artifact,Table,Recommendation,Validation,Evidence,ResourceId
 $findingHtml = if ($findingView.Count -gt 0) {
     $findingView | ConvertTo-Html -Fragment
 } else {
-    '<p>No findings were generated. Review SOC optimization recommendations in the Defender portal for portal-computed dependencies.</p>'
+    '<p>No Critical, High, or Medium findings were generated. Low and informational observations are retained in JSON/CSV but excluded from this prioritized findings table.</p>'
 }
 
 $artifactView = $artifacts |
