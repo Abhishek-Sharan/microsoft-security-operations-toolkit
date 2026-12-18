@@ -287,6 +287,7 @@ foreach ($subscription in $subscriptions) {
             $frequency = [string]$properties.queryFrequency
             $period = [string]$properties.queryPeriod
             $refs = Get-TableReferences -Text $query
+            $affectedRuleTables = @($refs | Where-Object { $_ -in $knownDefenderTables })
 
             $crossWorkspace = ($query -match 'workspace\s*\(') -or ($query -match 'union\s+workspace')
             $nestedFunction = ($query -match '_[A-Za-z0-9]+\s*\(') -and ($query -match 'let\s+[A-Za-z0-9_]+')
@@ -301,7 +302,18 @@ foreach ($subscription in $subscriptions) {
             }
 
             $eligible = $enabled -and -not $crossWorkspace -and -not $unsupportedSchedule
-            $status = if ($nrt) { 'Manual review - NRT/continuous constraints' } elseif ($eligible) { 'Potentially eligible for automatic migration' } else { 'Manual conversion likely' }
+            $status = if ($affectedRuleTables.Count -eq 0) {
+                'No affected Defender XDR table detected - portal/tenant review required'
+            }
+            elseif ($nrt) {
+                'Manual review - NRT/continuous constraints'
+            }
+            elseif ($eligible) {
+                'Potentially eligible for automatic migration'
+            }
+            else {
+                'Manual conversion likely'
+            }
 
             $artifact = [pscustomobject]@{
                 SubscriptionId = $subscriptionId
@@ -331,13 +343,13 @@ foreach ($subscription in $subscriptions) {
             if ($crossWorkspace) {
                 Add-Finding 'Critical' 'Analytic rule' $rule.name '' 'Do not rely on automatic migration; redesign for one local Defender XDR tenant or retain the Sentinel rule.' 'Query contains workspace() or a cross-workspace union.' $rule.id
             }
-            elseif ($unsupportedSchedule) {
+            elseif ($unsupportedSchedule -and $affectedRuleTables.Count -gt 0) {
                 Add-Finding 'High' 'Analytic rule' $rule.name '' "Map the query to the closest custom-detection frequency (Continuous/NRT, hourly, 3-hour, 12-hour, or 24-hour)." "Current frequency $frequency is not represented directly by custom detections." $rule.id
             }
-            elseif ($nrt) {
+            elseif ($nrt -and $affectedRuleTables.Count -gt 0) {
                 Add-Finding 'High' 'Analytic rule' $rule.name '' 'Validate limited Continuous (NRT) operators and single-table constraints; otherwise use a scheduled custom detection.' 'Rule is NRT or uses a short query frequency.' $rule.id
             }
-            elseif ($eligible) {
+            elseif ($eligible -and $affectedRuleTables.Count -gt 0) {
                 Add-Finding 'Medium' 'Analytic rule' $rule.name '' 'Evaluate using the SOC optimization migration tool, compare alerts and automation, then complete migration only after validation.' 'Heuristic checks found no cross-workspace dependency or unsupported scheduling; this is not a confirmed portal eligibility result.' $rule.id
             }
 
@@ -345,9 +357,6 @@ foreach ($subscription in $subscriptions) {
                 if ($table -in $knownDefenderTables) {
                     Add-Finding 'Info' 'Table dependency' $rule.name $table 'Plan to validate the query against the corresponding Advanced Hunting table and update JSON/field references.' 'Analytic rule query directly references a Defender XDR table.' $rule.id
                 }
-            }
-            if ($query -match 'workspace\s*\(') {
-                Add-Finding 'Critical' 'Multi-workspace' $rule.name '' 'Rewrite using local Advanced Hunting data or redesign/retain the detection.' 'The rule uses cross-workspace KQL.' $rule.id
             }
             if ($jsonTableColumns.Keys | Where-Object { $query -match "(?i)$_" -and $query -match '(?i)AdditionalFields|ConnectedNetworks|DefaultGateways|DnsAddresses|IPAddresses|LoggedOnUsers' }) {
                 Add-Finding 'Medium' 'KQL conversion' $rule.name '' 'Parse JSON-string columns with todynamic(); use tostring() for text comparisons.' 'The query may reference JSON columns that require explicit conversion.' $rule.id
@@ -386,6 +395,7 @@ foreach ($subscription in $subscriptions) {
         $summaryRules = Invoke-ArmList -Uri "https://management.azure.com$base/summaryRules?api-version=$baseApi"
         foreach ($rule in $summaryRules) {
             $query = [string]$rule.properties.query
+            $affectedSummaryTables = @((Get-TableReferences -Text $query) | Where-Object { $_ -in $knownDefenderTables })
             $artifacts.Add([pscustomobject]@{
                 SubscriptionId = $subscriptionId
                 Workspace = $workspaceName
@@ -393,15 +403,17 @@ foreach ($subscription in $subscriptions) {
                 Name = $rule.name
                 ResourceId = $rule.id
                 Enabled = [bool]$rule.properties.enabled
-                Status = 'Review whether Defender Advanced Hunting or scheduled custom detection is an equivalent'
-                Tables = (@(Get-TableReferences -Text $query) -join ';')
+                Status = if ($affectedSummaryTables.Count -gt 0) { 'Review affected Defender XDR tables for an Advanced Hunting equivalent' } else { 'No script-detected affected Defender XDR table; manual dependency review only'}
+                Tables = (@($affectedSummaryTables) -join ';')
                 Query = $query
                 Frequency = [string]$rule.properties.ruleFrequency
                 Period = ''
                 Severity = ''
                 Kind = ''
             })
-            Add-Finding 'Medium' 'Summary rule' $rule.name '' 'Document the aggregation output and find an equivalent Defender XDR workflow or retain the table ingestion.' 'Summary rules have no direct listed replacement in custom detections.' $rule.id
+            if ($affectedSummaryTables.Count -gt 0) {
+                Add-Finding 'Medium' 'Summary rule' $rule.name (@($affectedSummaryTables) -join ';') 'Document the aggregation output and validate whether an Advanced Hunting workflow or retained ingestion is required.' 'Summary rule explicitly references affected Defender XDR table(s).' $rule.id
+            }
         }
 
         $watchlists = Invoke-ArmList -Uri "https://management.azure.com$base/watchlists?api-version=$baseApi"
@@ -413,7 +425,7 @@ foreach ($subscription in $subscriptions) {
                 Name = $watchlist.name
                 ResourceId = $watchlist.id
                 Enabled = $true
-                Status = 'Recreate shared/reference data in a supported Defender XDR context if used by custom detections'
+                Status = 'Manual dependency review: recreate only if this watchlist is used by migrated detections'
                 Tables = ''
                 Query = ''
                 Frequency = ''
@@ -421,7 +433,6 @@ foreach ($subscription in $subscriptions) {
                 Severity = ''
                 Kind = ''
             })
-            Add-Finding 'Medium' 'Watchlist/enrichment' $watchlist.name '' 'Check which detections and playbooks consume it; custom-detection Continuous (NRT) queries cannot run lookups.' 'Watchlists do not migrate directly to custom detections.' $watchlist.id
         }
 
         $automationRules = Invoke-ArmList -Uri "https://management.azure.com$base/automationRules?api-version=$baseApi"
@@ -433,7 +444,7 @@ foreach ($subscription in $subscriptions) {
                 Name = $rule.name
                 ResourceId = $rule.id
                 Enabled = $true
-                Status = 'Recreate if it only processes Sentinel analytics alert incidents'
+                Status = 'Manual review: verify whether it depends on Sentinel analytics-rule incident triggers'
                 Tables = ''
                 Query = ''
                 Frequency = ''
@@ -441,7 +452,10 @@ foreach ($subscription in $subscriptions) {
                 Severity = ''
                 Kind = ''
             })
-            Add-Finding 'High' 'Automation' $rule.name '' 'Recreate alert-triggered automation in Defender; a custom detection cannot be used as an incident-triggered automation condition.' 'Sentinel automation rules may depend on analytics-rule incidents.' $rule.id
+            $automationText = [string]($rule.properties | ConvertTo-Json -Depth 100 -Compress)
+            if ($automationText -match '(?i)Analytic.*Rule|Alert.*Rule|Incident') {
+                Add-Finding 'Low' 'Automation dependency' $rule.name '' 'Verify whether this rule is triggered by or conditioned on Sentinel analytics-rule incidents. Recreate affected incident/alert-triggered automation in Defender.' 'Automation rule JSON contains analytics-rule, alert-rule, or incident-related properties.' $rule.id
+            }
         }
 
         $dataConnectors = Invoke-ArmList -Uri "https://management.azure.com$base/dataConnectors?api-version=$baseApi"
@@ -522,7 +536,7 @@ foreach ($subscription in $subscriptions) {
                 Add-Finding 'Low' 'Playbook' $playbook.name '' 'Verify manually whether the query reads an affected Defender XDR table. Log Analytics/Azure Monitor Logs use alone does not prove migration impact.' 'Playbook contains a Log Analytics/Azure Monitor query action but no script-detected affected Defender XDR table.' $playbook.id
             }
             if ($text -match 'Incident|Alert') {
-                Add-Finding 'Medium' 'Playbook automation' $playbook.name '' 'Assess whether the trigger should remain incident-triggered or change to Defender alert-triggered automation.' 'Playbook appears to be tied to Sentinel incident/alert content.' $playbook.id
+                Add-Finding 'Low' 'Playbook automation' $playbook.name '' 'Verify whether the incident/alert trigger is affected by migration. Retain or change the trigger only if it depends on migrated analytics-rule behavior.' 'Playbook JSON contains incident/alert references but no script-detected affected Defender XDR table.' $playbook.id
             }
         }
 

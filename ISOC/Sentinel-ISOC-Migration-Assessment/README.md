@@ -274,6 +274,10 @@ The report can contain workspace names, resource IDs, rule names, KQL queries, w
 - Validate every finding against the actual tenant, detection intent, automation, and data availability.
 - A Log Analytics or Azure Monitor dependency is not automatically an ISOC impact. The script flags generic connector use only as low-severity manual review; it flags a workbook or playbook as affected when it detects a known Defender XDR table reference. Validate that reference against the real query.
 - DCR findings require an affected Defender XDR table reference or a manual review of DCR streams and transformations. A DCR that processes or routes non-Defender XDR data is not automatically affected by stopping supported XDR table ingestion.
+- Watchlist findings are not generated only because a watchlist exists. Watchlists require manual dependency review to determine whether migrated detections or playbooks consume them.
+- Summary-rule findings are limited to summary rules that reference a script-detected affected Defender XDR table.
+- Automation-rule findings are limited to rules whose JSON contains analytics-rule, alert-rule, or incident-related properties, and are reported as manual review rather than confirmed migration failures.
+- Analytic-rule migration findings require an affected Defender XDR table reference. Scheduling, NRT, and cross-workspace findings may still be relevant for rules that have those structural characteristics, but table-dependent migration is not inferred from unrelated Sentinel rules.
 
 ## Recommended migration sequence
 
