@@ -386,8 +386,8 @@ foreach ($subscription in $subscriptions) {
                 Type = 'Hunting/saved query definition'
                 Name = $saved.name
                 ResourceId = $saved.id
-                Enabled = $true
-                Status = if ($isSystemGenerated) { 'System or solution generated saved-search definition; usage/enabled state not determined' } else { 'Saved-search definition; usage/enabled state not determined' }
+                Enabled = 'Unknown'
+                Status = if ($isSystemGenerated) { 'Built-in or solution-generated saved-search definition; execution/usage state not determined' } else { 'Saved-search definition; execution/usage state not determined' }
                 Tables = (@($refs) -join ';')
                 Query = $query
                 Frequency = ''
