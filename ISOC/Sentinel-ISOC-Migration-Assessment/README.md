@@ -229,6 +229,8 @@ The report can contain workspace names, resource IDs, rule names, KQL queries, w
 - Some Sentinel features do not have direct custom-detection equivalents.
 - A successful API response does not by itself guarantee complete migration readiness.
 - Validate every finding against the actual tenant, detection intent, automation, and data availability.
+- A Log Analytics or Azure Monitor dependency is not automatically an ISOC impact. The script flags generic connector use only as low-severity manual review; it flags a workbook or playbook as affected when it detects a known Defender XDR table reference. Validate that reference against the real query.
+- DCR findings require an affected Defender XDR table reference or a manual review of DCR streams and transformations. A DCR that processes or routes non-Defender XDR data is not automatically affected by stopping supported XDR table ingestion.
 
 ## Recommended migration sequence
 

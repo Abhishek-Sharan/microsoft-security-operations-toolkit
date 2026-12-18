@@ -364,8 +364,12 @@ foreach ($subscription in $subscriptions) {
                 Severity = ''
                 Kind = ''
             })
-            if ($query -match 'workspace\s*\(') {
-                Add-Finding 'High' 'Hunting query' $saved.name '' 'Rewrite for local Advanced Hunting or retain as a Sentinel-only query.' 'Saved query contains workspace().' $saved.id
+            $affectedSavedTables = @($refs | Where-Object { $_ -in $knownDefenderTables })
+            if ($affectedSavedTables.Count -gt 0) {
+                Add-Finding 'High' 'Hunting query' $saved.name (@($affectedSavedTables) -join ';') 'Update the query to the corresponding Defender XDR Advanced Hunting table and validate the schema and results.' 'Saved query explicitly references affected Defender XDR table(s).' $saved.id
+            }
+            elseif ($query -match 'workspace\s*\(') {
+                Add-Finding 'Low' 'Hunting query' $saved.name '' 'Verify manually whether the cross-workspace query reads an affected Defender XDR table; cross-workspace syntax alone is not sufficient evidence of impact.' 'Saved query contains workspace() but no script-detected affected Defender XDR table.' $saved.id
             }
         }
 
@@ -464,7 +468,7 @@ foreach ($subscription in $subscriptions) {
                 Name = $workbook.name
                 ResourceId = $workbook.id
                 Enabled = $true
-                Status = 'Update Log Analytics queries to Advanced Hunting and validate tiles/parameters'
+                Status = 'Review for affected Defender XDR table references; update to Advanced Hunting if applicable'
                 Tables = (@($refs) -join ';')
                 Query = $text
                 Frequency = ''
@@ -472,13 +476,12 @@ foreach ($subscription in $subscriptions) {
                 Severity = ''
                 Kind = ''
             })
-            if ($text -match 'LogAnalytics|workspace\s*\(') {
-                Add-Finding 'High' 'Workbook' $workbook.name '' 'Replace workspace Log Analytics queries with Advanced Hunting queries and validate filters, parameters, tiles, and RBAC.' 'Workbook is serialized with workspace/Log Analytics query content.' $workbook.id
+            $affectedWorkbookTables = @($refs | Where-Object { $_ -in $knownDefenderTables })
+            foreach ($table in $affectedWorkbookTables) {
+                Add-Finding 'High' 'Workbook table dependency' $workbook.name $table 'Update this workbook query to the corresponding Defender XDR Advanced Hunting table and validate the tile, filters, parameters, and RBAC.' 'Workbook JSON explicitly references an affected Defender XDR table.' $workbook.id
             }
-            foreach ($table in $refs) {
-                if ($table -in $knownDefenderTables) {
-                    Add-Finding 'Medium' 'Workbook table dependency' $workbook.name $table 'Update and test the workbook against Defender XDR Advanced Hunting data.' 'Workbook JSON references a known Defender XDR table.' $workbook.id
-                }
+            if ($affectedWorkbookTables.Count -eq 0 -and $text -match 'workspace\s*\(') {
+                Add-Finding 'Low' 'Workbook' $workbook.name '' 'Verify manually whether the workbook queries an affected Defender XDR table. Workspace/Log Analytics use alone is not sufficient evidence of impact.' 'Workbook contains workspace KQL but no script-detected affected Defender XDR table.' $workbook.id
             }
         }
 
@@ -493,7 +496,7 @@ foreach ($subscription in $subscriptions) {
                 Name = $playbook.name
                 ResourceId = $playbook.id
                 Enabled = [bool]$playbook.properties.state -eq 'Enabled'
-                Status = 'Replace workspace query actions with Microsoft Graph Advanced Hunting API where required'
+                Status = 'Review Log Analytics/Azure Monitor queries for affected Defender XDR tables'
                 Tables = (@($refs) -join ';')
                 Query = $text
                 Frequency = ''
@@ -501,8 +504,12 @@ foreach ($subscription in $subscriptions) {
                 Severity = ''
                 Kind = ''
             })
-            if ($text -match 'azuremonitorlogs|log analytics|LogsQuery|workspace') {
-                Add-Finding 'High' 'Playbook' $playbook.name '' 'Replace Log Analytics/Azure Monitor Logs actions with Microsoft Graph Advanced Hunting API calls; validate auth, parsing, and downstream actions.' 'Playbook definition contains a Log Analytics or Azure Monitor query dependency.' $playbook.id
+            $affectedPlaybookTables = @($refs | Where-Object { $_ -in $knownDefenderTables })
+            foreach ($table in $affectedPlaybookTables) {
+                Add-Finding 'High' 'Playbook table dependency' $playbook.name $table 'If this playbook queries the table through Log Analytics or Azure Monitor Logs, replace the query action with Microsoft Graph Advanced Hunting and validate parsing and downstream actions.' 'Playbook explicitly references an affected Defender XDR table.' $playbook.id
+            }
+            if ($affectedPlaybookTables.Count -eq 0 -and $text -match 'azuremonitorlogs|log analytics|LogsQuery') {
+                Add-Finding 'Low' 'Playbook' $playbook.name '' 'Verify manually whether the query reads an affected Defender XDR table. Log Analytics/Azure Monitor Logs use alone does not prove migration impact.' 'Playbook contains a Log Analytics/Azure Monitor query action but no script-detected affected Defender XDR table.' $playbook.id
             }
             if ($text -match 'Incident|Alert') {
                 Add-Finding 'Medium' 'Playbook automation' $playbook.name '' 'Assess whether the trigger should remain incident-triggered or change to Defender alert-triggered automation.' 'Playbook appears to be tied to Sentinel incident/alert content.' $playbook.id
@@ -512,6 +519,8 @@ foreach ($subscription in $subscriptions) {
         $dcrs = Invoke-ArmList -Uri "https://management.azure.com/subscriptions/$subscriptionId/resourceGroups/$rgName/providers/Microsoft.Insights/dataCollectionRules?api-version=2022-06-01"
         foreach ($dcr in $dcrs) {
             $text = [string]($dcr.properties | ConvertTo-Json -Depth 100 -Compress)
+            $dcrRefs = @(Get-TableReferences -Text $text)
+            $affectedDcrTables = @($dcrRefs | Where-Object { $_ -in $knownDefenderTables })
             $artifacts.Add([pscustomobject]@{
                 SubscriptionId = $subscriptionId
                 Workspace = ''
@@ -519,15 +528,17 @@ foreach ($subscription in $subscriptions) {
                 Name = $dcr.name
                 ResourceId = $dcr.id
                 Enabled = $true
-                Status = 'Keep target tables at 180+ days or move logic to Defender queries'
-                Tables = ''
+                Status = if ($affectedDcrTables.Count -gt 0) { 'Review affected table transformations and retention before stopping ingestion' } else { 'No script-detected affected Defender XDR table reference; manually confirm target streams'}
+                Tables = (@($affectedDcrTables) -join ';')
                 Query = $text
                 Frequency = ''
                 Period = ''
                 Severity = ''
                 Kind = ''
             })
-            Add-Finding 'High' 'DCR/transformation' $dcr.name '' 'Before stopping ingestion, keep tables at 180+ days if the DCR must keep working, or move the transformation logic into Defender.' 'DCR or table transformation may stop working when Defender XDR table ingestion is disabled.' $dcr.id
+            foreach ($table in $affectedDcrTables) {
+                Add-Finding 'High' 'DCR/transformation' $dcr.name $table 'Before stopping ingestion, verify whether this DCR uses the table for transformations or routing. Keep it at 180+ days if it must continue, or move the logic to Defender.' 'DCR content explicitly references an affected Defender XDR table.' $dcr.id
+            }
         }
         }
     }
@@ -606,6 +617,7 @@ $md += "- Analytic rules with potential automatic-migration fit: **$eligibleRule
 $md += "- Analytic rules needing manual/NRT review: **$manualRules**"
 $md += ''
 $md += '> This script is an assessment aid, not the SOC optimization portal. It cannot confirm portal recommendations or migration eligibility. Use it together with Defender portal SOC optimization.'
+$md += '> A Log Analytics or Azure Monitor dependency is only actionable when it explicitly uses an affected Defender XDR table or a cross-workspace design that blocks custom-detection migration.'
 $md += ''
 $md += '## Migration readiness'
 $md += ''
@@ -744,6 +756,7 @@ $body += '</div>'
 $readinessClass = if ($cutoverStatus -like 'BLOCKED*') { 'blocked' } elseif ($cutoverStatus -like 'CONDITIONAL*') { 'conditional' } else { 'ready' }
 $body += "<div class='$readinessClass'><strong>Cutover status:</strong> $cutoverStatus. Do not stop ingestion until the cutover gate is cleared.</div>"
 $body += '<div class="recommendation"><strong>Important:</strong> This script is an assessment aid, not the SOC optimization portal. It does not confirm portal migration eligibility or ingestion recommendations. Complete the portal validation and stop ingestion only after every affected dependency is updated and tested.</div>'
+$body += '<div class="recommendation"><strong>Recommendation accuracy:</strong> Log Analytics and Azure Monitor dependencies remain usable unless they consume a Defender XDR table whose ingestion is stopped. Generic connector or query use is therefore reported only as a low-severity manual review or omitted when no table dependency is detected.</div>'
 
 $body += '<h2>Migration action plan</h2>'
 $body += $actionPlanHtml
