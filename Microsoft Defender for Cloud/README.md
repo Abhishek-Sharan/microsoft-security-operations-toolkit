@@ -46,7 +46,8 @@ Reports the Defender for Cloud plan status (`VirtualMachines`, `StorageAccounts`
 | --- | --- | --- |
 | `-ManagementGroupId` | Yes | Management group **ID** (not the display name). |
 | `-PlanName` | No | One or more plan names to report. Defaults to all plans. |
-| `-AcceptDisclaimer` | No | Skips the interactive disclaimer prompt. |
+
+The script displays the disclaimer and asks for confirmation (`Y/N`) before it queries anything; answering anything other than `Y` exits without running.
 
 ### Examples
 
