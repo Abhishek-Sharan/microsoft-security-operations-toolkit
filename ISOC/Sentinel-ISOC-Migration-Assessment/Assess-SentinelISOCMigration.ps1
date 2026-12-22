@@ -227,6 +227,132 @@ function Get-RoleDefinitionName {
     return $script:roleDefinitionNames[$RoleDefinitionId]
 }
 
+function ConvertTo-XmlSafeText {
+    param([AllowNull()] $Value, [int] $MaxLength = 32000)
+    if ($null -eq $Value) { return '' }
+    $text = if ($Value -is [System.Collections.IEnumerable] -and $Value -isnot [string]) { @($Value) -join ';' } else { [string]$Value }
+    $text = [regex]::Replace($text, '[^\x09\x0A\x0D\x20-\uD7FF\uE000-\uFFFD]', '')
+    if ($text.Length -gt $MaxLength) { $text = $text.Substring(0, $MaxLength - 15) + ' ...[truncated]' }
+    $escaped = [System.Security.SecurityElement]::Escape($text)
+    if ($null -eq $escaped) { return '' }
+    return $escaped
+}
+
+function Get-ExcelColumnName {
+    param([int] $Index)
+    $name = ''
+    $n = $Index + 1
+    while ($n -gt 0) {
+        $remainder = ($n - 1) % 26
+        $name = "$([char](65 + $remainder))$name"
+        $n = [int][math]::Floor(($n - 1) / 26)
+    }
+    return $name
+}
+
+# Writes a dependency-free .xlsx (one sheet per entry, bold header, frozen header row, filter).
+function Export-SimpleXlsx {
+    param(
+        [Parameter(Mandatory)] [string] $Path,
+        [Parameter(Mandatory)] [System.Collections.IDictionary] $Sheets
+    )
+
+    Add-Type -AssemblyName System.IO.Compression
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $ns = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'
+    $relNs = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
+    $utf8 = [System.Text.UTF8Encoding]::new($false)
+    $xmlHeader = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+
+    if (Test-Path -LiteralPath $Path) { Remove-Item -LiteralPath $Path -Force }
+    $zip = [System.IO.Compression.ZipFile]::Open($Path, [System.IO.Compression.ZipArchiveMode]::Create)
+    try {
+        $writeEntry = {
+            param([string] $Name, [string] $Content)
+            $entry = $zip.CreateEntry($Name)
+            $writer = [System.IO.StreamWriter]::new($entry.Open(), $utf8)
+            try { $writer.Write($Content) } finally { $writer.Dispose() }
+        }
+
+        $sheetNames = @($Sheets.Keys | ForEach-Object { (($_ -replace '[\[\]:*?/\\]', '_')).Substring(0, [math]::Min(31, $_.Length)) })
+        $contentTypes = [System.Text.StringBuilder]::new()
+        $workbookSheets = [System.Text.StringBuilder]::new()
+        $workbookRels = [System.Text.StringBuilder]::new()
+
+        $sheetIndex = 0
+        foreach ($key in @($Sheets.Keys)) {
+            $sheetIndex++
+            $rows = @($Sheets[$key])
+            $columns = [System.Collections.Generic.List[string]]::new()
+            foreach ($row in $rows) {
+                foreach ($propertyName in $row.PSObject.Properties.Name) {
+                    if (-not $columns.Contains($propertyName)) { $columns.Add($propertyName) }
+                }
+            }
+
+            $sb = [System.Text.StringBuilder]::new()
+            [void]$sb.Append("$xmlHeader<worksheet xmlns=""$ns"">")
+            if ($rows.Count -eq 0 -or $columns.Count -eq 0) {
+                [void]$sb.Append('<sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>No data</t></is></c></row></sheetData>')
+            }
+            else {
+                [void]$sb.Append('<sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews><cols>')
+                for ($c = 0; $c -lt $columns.Count; $c++) {
+                    $maxLength = $columns[$c].Length
+                    foreach ($sample in @($rows | Select-Object -First 200)) {
+                        $length = ([string]$sample.($columns[$c])).Length
+                        if ($length -gt $maxLength) { $maxLength = $length }
+                    }
+                    $width = [math]::Min([math]::Max($maxLength + 2, 10), 60)
+                    [void]$sb.Append("<col min=""$($c + 1)"" max=""$($c + 1)"" width=""$width"" customWidth=""1""/>")
+                }
+                [void]$sb.Append('</cols><sheetData><row r="1">')
+                for ($c = 0; $c -lt $columns.Count; $c++) {
+                    [void]$sb.Append("<c r=""$(Get-ExcelColumnName $c)1"" t=""inlineStr"" s=""1""><is><t>$(ConvertTo-XmlSafeText $columns[$c])</t></is></c>")
+                }
+                [void]$sb.Append('</row>')
+                $rowNumber = 1
+                foreach ($row in $rows) {
+                    $rowNumber++
+                    [void]$sb.Append("<row r=""$rowNumber"">")
+                    for ($c = 0; $c -lt $columns.Count; $c++) {
+                        $value = $row.($columns[$c])
+                        if ($null -eq $value -or ($value -is [string] -and $value -eq '')) { continue }
+                        $ref = "$(Get-ExcelColumnName $c)$rowNumber"
+                        if ($value -is [int] -or $value -is [long] -or $value -is [double] -or $value -is [decimal]) {
+                            $number = [string]::Format([System.Globalization.CultureInfo]::InvariantCulture, '{0}', $value)
+                            [void]$sb.Append("<c r=""$ref"" s=""2""><v>$number</v></c>")
+                        }
+                        else {
+                            [void]$sb.Append("<c r=""$ref"" t=""inlineStr"" s=""2""><is><t xml:space=""preserve"">$(ConvertTo-XmlSafeText $value)</t></is></c>")
+                        }
+                    }
+                    [void]$sb.Append('</row>')
+                }
+                [void]$sb.Append("</sheetData><autoFilter ref=""A1:$(Get-ExcelColumnName ($columns.Count - 1))$($rows.Count + 1)""/>")
+            }
+            [void]$sb.Append('</worksheet>')
+
+            & $writeEntry "xl/worksheets/sheet$sheetIndex.xml" $sb.ToString()
+            [void]$contentTypes.Append("<Override PartName=""/xl/worksheets/sheet$sheetIndex.xml"" ContentType=""application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml""/>")
+            [void]$workbookSheets.Append("<sheet name=""$(ConvertTo-XmlSafeText $sheetNames[$sheetIndex - 1])"" sheetId=""$sheetIndex"" r:id=""rId$sheetIndex""/>")
+            [void]$workbookRels.Append("<Relationship Id=""rId$sheetIndex"" Type=""$relNs/worksheet"" Target=""worksheets/sheet$sheetIndex.xml""/>")
+        }
+
+        $stylesRelId = $sheetIndex + 1
+        [void]$workbookRels.Append("<Relationship Id=""rId$stylesRelId"" Type=""$relNs/styles"" Target=""styles.xml""/>")
+
+        & $writeEntry '[Content_Types].xml' ("$xmlHeader<Types xmlns=""http://schemas.openxmlformats.org/package/2006/content-types""><Default Extension=""rels"" ContentType=""application/vnd.openxmlformats-package.relationships+xml""/><Default Extension=""xml"" ContentType=""application/xml""/><Override PartName=""/xl/workbook.xml"" ContentType=""application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml""/><Override PartName=""/xl/styles.xml"" ContentType=""application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml""/>$($contentTypes.ToString())</Types>")
+        & $writeEntry '_rels/.rels' "$xmlHeader<Relationships xmlns=""http://schemas.openxmlformats.org/package/2006/relationships""><Relationship Id=""rId1"" Type=""$relNs/officeDocument"" Target=""xl/workbook.xml""/></Relationships>"
+        & $writeEntry 'xl/workbook.xml' "$xmlHeader<workbook xmlns=""$ns"" xmlns:r=""$relNs""><sheets>$($workbookSheets.ToString())</sheets></workbook>"
+        & $writeEntry 'xl/_rels/workbook.xml.rels' "$xmlHeader<Relationships xmlns=""http://schemas.openxmlformats.org/package/2006/relationships"">$($workbookRels.ToString())</Relationships>"
+        & $writeEntry 'xl/styles.xml' ("$xmlHeader<styleSheet xmlns=""$ns""><fonts count=""2""><font><sz val=""11""/><name val=""Calibri""/></font><font><b/><color rgb=""FFFFFFFF""/><sz val=""11""/><name val=""Calibri""/></font></fonts><fills count=""3""><fill><patternFill patternType=""none""/></fill><fill><patternFill patternType=""gray125""/></fill><fill><patternFill patternType=""solid""><fgColor rgb=""FF0078D4""/><bgColor indexed=""64""/></patternFill></fill></fills><borders count=""1""><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count=""1""><xf numFmtId=""0"" fontId=""0"" fillId=""0"" borderId=""0""/></cellStyleXfs><cellXfs count=""3""><xf numFmtId=""0"" fontId=""0"" fillId=""0"" borderId=""0"" xfId=""0""/><xf numFmtId=""0"" fontId=""1"" fillId=""2"" borderId=""0"" xfId=""0"" applyFont=""1"" applyFill=""1""/><xf numFmtId=""0"" fontId=""0"" fillId=""0"" borderId=""0"" xfId=""0"" applyAlignment=""1""><alignment vertical=""top"" wrapText=""1""/></xf></cellXfs><cellStyles count=""1""><cellStyle name=""Normal"" xfId=""0"" builtinId=""0""/></cellStyles></styleSheet>")
+    }
+    finally {
+        $zip.Dispose()
+    }
+}
+
 try {
     $context = Get-AzContext -ErrorAction Stop
 }
@@ -789,14 +915,8 @@ foreach ($subscription in $subscriptions) {
     }
 }
 
-$artifactCsv = "$reportBase-artifacts.csv"
-$artifactJson = "$reportBase-artifacts.json"
-$findingCsv = "$reportBase-findings.csv"
-$findingJson = "$reportBase-findings.json"
 $summaryMd = "$reportBase-report.md"
-
-$artifacts | Sort-Object Type,Workspace,Name | Export-Csv -Path $artifactCsv -NoTypeInformation -Encoding UTF8
-$findings | Sort-Object Severity,Area,Artifact | Export-Csv -Path $findingCsv -NoTypeInformation -Encoding UTF8
+$consolidatedXlsx = "$reportBase-report.xlsx"
 
 $critical = @($findings | Where-Object Severity -eq 'Critical').Count
 $high = @($findings | Where-Object Severity -eq 'High').Count
@@ -870,7 +990,7 @@ $manualChecklist = @(
 $primaryCandidate = @($workspaceProfiles | Where-Object { $_.DefenderTableBillableGB30d -ne 'n/a' } |
     Sort-Object DefenderTableBillableGB30d -Descending | Select-Object -First 1)
 
-$fullJson = [pscustomobject]@{
+$assessment = [pscustomobject]@{
     GeneratedAt = (Get-Date).ToString('o')
     UserConsent = $true
     CutoverStatus = $cutoverStatus
@@ -899,8 +1019,6 @@ $fullJson = [pscustomobject]@{
     TopPriorities = @($topPriorities)
     Errors = @($errors)
 }
-$fullJson | ConvertTo-Json -Depth 100 | Set-Content -Path $artifactJson -Encoding UTF8
-$findings | ConvertTo-Json -Depth 100 | Set-Content -Path $findingJson -Encoding UTF8
 
 $md = @()
 $md += '# Microsoft Sentinel to ISOC migration assessment'
@@ -1015,9 +1133,7 @@ $md += '- Cancel/delete a custom detection if validation fails; the original ana
 $md += ''
 $md += '## Reports'
 $md += ''
-$md += "- Full JSON: [$(Split-Path $artifactJson -Leaf)]($(Split-Path $artifactJson -Leaf))"
-$md += "- Artifacts CSV: [$(Split-Path $artifactCsv -Leaf)]($(Split-Path $artifactCsv -Leaf))"
-$md += "- Findings CSV: [$(Split-Path $findingCsv -Leaf)]($(Split-Path $findingCsv -Leaf))"
+$md += "- Excel workbook: [$(Split-Path $consolidatedXlsx -Leaf)]($(Split-Path $consolidatedXlsx -Leaf)) (all findings, full artifact inventory, workspace profile, and checklist)"
 
 $md -join "`r`n" | Set-Content -Path $summaryMd -Encoding UTF8
 
@@ -1156,19 +1272,50 @@ $body += '<li>Use alert tuning only for temporary #EVAL evaluation alerts, with 
 $body += '<li>Cancel and delete a custom detection that is not ready; the original analytics rule remains enabled.</li>'
 $body += '<li>After validation, complete migrations and then set the SOC optimization recommendation to Completed or Dismissed.</li>'
 $body += '</ul>'
-$body += "<p class='footer'>Supporting files: $([System.IO.Path]::GetFileName($artifactJson)), $([System.IO.Path]::GetFileName($artifactCsv)), $([System.IO.Path]::GetFileName($findingCsv)), and $([System.IO.Path]::GetFileName($summaryMd)).</p>"
+$body += "<p class='footer'>Supporting files: $([System.IO.Path]::GetFileName($consolidatedXlsx)) (all findings and the full artifact inventory) and $([System.IO.Path]::GetFileName($summaryMd)).</p>"
 
 ConvertTo-Html -Head $head -Body ($body -join "`n") |
     Set-Content -Path $consolidatedHtml -Encoding UTF8
+
+$excelSheets = [ordered]@{}
+$excelSheets['Summary'] = @(
+    [pscustomobject]@{ Metric = 'Generated'; Value = (Get-Date).ToString('yyyy-MM-dd HH:mm:ss') }
+    [pscustomobject]@{ Metric = 'Cutover status'; Value = $cutoverStatus }
+    [pscustomobject]@{ Metric = 'Readiness score (0-100)'; Value = $readinessScore }
+    [pscustomobject]@{ Metric = 'Readiness band'; Value = $readinessBand }
+    [pscustomobject]@{ Metric = 'Readiness score method'; Value = $assessment.ReadinessScoreMethod }
+    [pscustomobject]@{ Metric = 'Subscriptions scanned'; Value = $scannedSubscriptions.Count }
+    [pscustomobject]@{ Metric = 'Sentinel workspaces discovered'; Value = $sentinelWorkspaceIds.Count }
+    [pscustomobject]@{ Metric = 'Artifacts inventoried'; Value = $artifacts.Count }
+    [pscustomobject]@{ Metric = 'Critical findings'; Value = $critical }
+    [pscustomobject]@{ Metric = 'High findings'; Value = $high }
+    [pscustomobject]@{ Metric = 'Medium findings'; Value = $medium }
+    [pscustomobject]@{ Metric = 'Low findings'; Value = $assessment.Summary.Low }
+    [pscustomobject]@{ Metric = 'Info findings'; Value = $assessment.Summary.Info }
+    [pscustomobject]@{ Metric = 'Analytic rules - potential automatic-migration fit'; Value = $eligibleRules }
+    [pscustomobject]@{ Metric = 'Analytic rules - manual/NRT review'; Value = $manualRules }
+    [pscustomobject]@{ Metric = 'Tables with unsupported ISOC retention'; Value = $unsupportedRetentionTotal }
+    [pscustomobject]@{ Metric = 'Primary workspace candidate (suggestion only)'; Value = $assessment.PrimaryWorkspaceCandidate }
+    [pscustomobject]@{ Metric = 'Important'; Value = 'This is an assessment aid, not the SOC optimization portal. It cannot confirm portal recommendations or migration eligibility. Do not stop ingestion until the cutover gate is cleared.' }
+)
+$excelSheets['Top priorities'] = @($topPriorities)
+$excelSheets['Action plan'] = @($actionPlan)
+$excelSheets['Findings'] = @($findings | Sort-Object @{ Expression = { $severityRank[$_.Severity] } },Area,Artifact)
+$excelSheets['Artifacts'] = @($artifacts | Sort-Object Type,Workspace,Name | ForEach-Object {
+    $row = $_.PSObject.Copy()
+    if ($row.Query -and ([string]$row.Query).Length -gt 3000) { $row.Query = ([string]$row.Query).Substring(0, 3000) + ' ...[truncated]' }
+    $row
+})
+$excelSheets['Workspace profile'] = @($workspaceProfiles)
+$excelSheets['Manual prerequisites'] = @($manualChecklist)
+$excelSheets['API errors'] = @($errors)
+Export-SimpleXlsx -Path $consolidatedXlsx -Sheets $excelSheets
 
 $packageZip = "$reportBase.zip"
 $packageFiles = @(
     $consolidatedHtml
     $summaryMd
-    $artifactCsv
-    $findingCsv
-    $artifactJson
-    $findingJson
+    $consolidatedXlsx
 )
 
 if (Test-Path -LiteralPath $packageZip) {
@@ -1188,7 +1335,7 @@ Write-Host "ZIP package:       $packageZip"
 Write-Host "The individual report files were removed after successful ZIP creation."
 
 [pscustomobject]@{
-    Summary = $fullJson.Summary
+    Summary = $assessment.Summary
     Scope = "All accessible subscriptions; $($sentinelWorkspaceIds.Count) Sentinel-enabled workspaces"
     PackageZip = $packageZip
     TemporaryReportFilesRemoved = $true
