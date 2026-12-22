@@ -15,6 +15,9 @@
     Optional. One or more plan names to report (for example "StorageAccounts", "KeyVaults").
     When omitted, all plans are reported.
 
+.PARAMETER AcceptDisclaimer
+    Optional. Skips the interactive disclaimer prompt (for non-interactive use).
+
 .EXAMPLE
     ./Get-DefenderForCloudPlanStatus.ps1 -ManagementGroupId "<management-group-id>"
 
@@ -25,8 +28,29 @@ param(
     [Parameter(Mandatory = $true)]
     [string]$ManagementGroupId,
 
-    [string[]]$PlanName
+    [string[]]$PlanName,
+
+    [switch]$AcceptDisclaimer
 )
+
+$disclaimer = @"
+Disclaimer:
+The author of this script provides it "as is" without any guarantees or warranties of any kind.
+By using this script, you acknowledge that you are solely responsible for any damage, data loss, or other issues that may arise from its execution.
+It is your responsibility to thoroughly test the script in a controlled environment before deploying it in a production setting.
+The author will not be held liable for any consequences resulting from the use of this script. Use at your own risk.
+"@
+
+Write-Host $disclaimer -ForegroundColor Yellow
+Write-Host ""
+
+if (-not $AcceptDisclaimer) {
+    $confirmation = Read-Host "Do you accept the disclaimer and wish to proceed? (Y/N)"
+    if ($confirmation -notmatch '^[Yy]$') {
+        Write-Host "Operation cancelled by user." -ForegroundColor Red
+        exit 1
+    }
+}
 
 # Recursively collect subscriptions from nested management groups
 function Get-MgSubscriptions($children) {
