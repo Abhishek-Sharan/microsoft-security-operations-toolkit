@@ -148,7 +148,9 @@ This is a targeted heuristic list, not a complete list of every Microsoft Sentin
 
 ### JSON columns with special conversion guidance
 
-The script warns about JSON-string columns on these table and column combinations:
+The script warns about JSON-string columns on these table and column combinations. Some columns are `dynamic` in Log Analytics but JSON-formatted strings in Advanced Hunting, so queries copied into Advanced Hunting need `todynamic()` before accessing nested values and `tostring()` when comparing extracted values with text.
+
+> **Source:** The table and column list is taken from the Microsoft Learn article [Automatically migrate Microsoft Sentinel analytics rules to custom detections](https://learn.microsoft.com/en-us/azure/sentinel/transition-custom-detections-automatic) (section *Evaluate and edit custom detections*). Microsoft may update this list; check the article for the current set of affected columns.
 
 | Table | Columns that may require `todynamic()` or `tostring()` |
 | --- | --- |
