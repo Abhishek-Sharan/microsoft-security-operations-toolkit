@@ -8,10 +8,22 @@ automation rules, data connectors, summary rules, and data collection rules.
 It identifies query references to Defender XDR tables and produces action-oriented findings
 for manual/automatic custom-detection migration.
 
+It also validates the scriptable prerequisites from the Microsoft Learn guide
+"Transition an existing Microsoft Sentinel deployment to ISOC":
+table retention alignment, dedicated cluster and commitment-tier billing impact,
+saved/hunting queries, Sentinel repository (CI/CD) connections, Sentinel role assignments,
+playbook identities, and 30-day Defender table ingestion per workspace.
+Portal-only and commercial steps are listed in a manual prerequisites checklist.
+
+The script is read-only. It only issues GET requests and read-only Log Analytics queries.
+
 Run this script in Azure Cloud Shell (PowerShell) while authenticated to Azure.
 
 .PARAMETER OutputDirectory
 Directory for the consolidated report and supporting data. Defaults to the current directory.
+
+.PARAMETER SkipIngestionQuery
+Skips the 30-day Usage query per workspace (requires Az.OperationalInsights and Log Analytics read access).
 
 .NOTES
 SOC optimization portal recommendations are refreshed periodically and may not be visible
@@ -21,7 +33,10 @@ Preview behavior is subject to change.
 [CmdletBinding()]
 param(
     [Parameter()]
-    [string] $OutputDirectory = (Get-Location)
+    [string] $OutputDirectory = (Get-Location),
+
+    [Parameter()]
+    [switch] $SkipIngestionQuery
 )
 
 $ErrorActionPreference = 'Stop'
@@ -88,6 +103,12 @@ $artifacts = [System.Collections.Generic.List[object]]::new()
 $findings = [System.Collections.Generic.List[object]]::new()
 $inventory = [System.Collections.Generic.List[object]]::new()
 $errors = [System.Collections.Generic.List[object]]::new()
+$workspaceProfiles = [System.Collections.Generic.List[object]]::new()
+$roleDefinitionNames = @{}
+$ingestionQueryAvailable = (-not $SkipIngestionQuery) -and [bool](Get-Command Invoke-AzOperationalInsightsQuery -ErrorAction SilentlyContinue)
+if (-not $SkipIngestionQuery -and -not $ingestionQueryAvailable) {
+    Write-Host 'Az.OperationalInsights is not available; 30-day ingestion checks will be skipped.' -ForegroundColor Yellow
+}
 
 function Invoke-ArmList {
     param(
@@ -188,6 +209,22 @@ function Get-MarkdownTableName {
     param([string] $Text)
     if ($Text.Length -gt 120) { return $Text.Substring(0,120).Replace('|','\|') }
     return $Text.Replace('|','\|')
+}
+
+function Get-RoleDefinitionName {
+    param([string] $RoleDefinitionId)
+    if (-not $script:roleDefinitionNames.ContainsKey($RoleDefinitionId)) {
+        $name = ''
+        try {
+            $response = Invoke-AzRestMethod -Uri "https://management.azure.com$($RoleDefinitionId)?api-version=2022-04-01" -Method GET
+            $name = [string](($response.Content | ConvertFrom-Json).properties.roleName)
+        }
+        catch {
+            $name = ''
+        }
+        $script:roleDefinitionNames[$RoleDefinitionId] = $name
+    }
+    return $script:roleDefinitionNames[$RoleDefinitionId]
 }
 
 try {
@@ -482,6 +519,186 @@ foreach ($subscription in $subscriptions) {
                 Kind = [string]$connector.kind
             })
         }
+
+        # ---- ISOC transition prerequisite checks (read-only) ----
+        $workspaceProps = $workspace.properties
+        $clusterId = if ($workspaceProps.features -and $workspaceProps.features.clusterResourceId) { [string]$workspaceProps.features.clusterResourceId } else { '' }
+        $skuName = if ($workspaceProps.sku -and $workspaceProps.sku.name) { [string]$workspaceProps.sku.name } else { '' }
+        $commitmentGb = if ($workspaceProps.sku -and $workspaceProps.sku.capacityReservationLevel) { [int]$workspaceProps.sku.capacityReservationLevel } else { 0 }
+        $workspaceRetentionDays = if ($workspaceProps.retentionInDays) { [int]$workspaceProps.retentionInDays } else { 0 }
+
+        if ($clusterId) {
+            Add-Finding 'Medium' 'Billing - Dedicated cluster' $workspaceName '' 'ISOC usage is billed separately and does not count toward the dedicated cluster commitment; you continue to be charged for any unused cluster commitment. Review the cluster commitment with your Microsoft account team before transitioning.' "Workspace is linked to dedicated cluster $clusterId." $workspaceId -Phase '1. Establish prerequisites' -Owner 'FinOps / SOC Platform Owner' -Validation 'Account team has reviewed the cluster commitment impact and the decision is documented.'
+        }
+        if ($commitmentGb -gt 0) {
+            Add-Finding 'Medium' 'Billing - Commitment tier' $workspaceName '' 'ISOC does not offer commitment-tier pricing and Microsoft Sentinel discounts do not carry over. Review pricing and discounts with your Microsoft account team before transitioning.' "Workspace SKU '$skuName' has a $commitmentGb GB/day capacity reservation. Verify the Sentinel pricing tier in the portal as well." $workspaceId -Phase '1. Establish prerequisites' -Owner 'FinOps / SOC Platform Owner' -Validation 'Account team has reviewed pricing and discounts and the decision is documented.'
+        }
+
+        $unsupportedRetentionCount = 0
+        $tableList = Invoke-ArmList -Uri "https://management.azure.com$workspaceId/tables?api-version=2022-10-01"
+        foreach ($tbl in $tableList) {
+            $tableProps = $tbl.properties
+            $interactiveDays = if ([int]$tableProps.retentionInDays -gt 0) { [int]$tableProps.retentionInDays } else { $workspaceRetentionDays }
+            $totalDays = if ([int]$tableProps.totalRetentionInDays -gt 0) { [int]$tableProps.totalRetentionInDays } else { $interactiveDays }
+            $unsupportedValues = @($interactiveDays, $totalDays | Where-Object { $_ -gt 90 -and $_ -lt 180 } | Sort-Object -Unique)
+            if ($unsupportedValues.Count -eq 0) { continue }
+
+            $unsupportedRetentionCount++
+            $artifacts.Add([pscustomobject]@{
+                SubscriptionId = $subscriptionId
+                Workspace = $workspaceName
+                Type = 'Table retention'
+                Name = $tbl.name
+                ResourceId = $tbl.id
+                Enabled = $true
+                Status = "Unsupported ISOC retention value(s): $($unsupportedValues -join ', ') days"
+                Tables = [string]$tbl.name
+                Query = ''
+                Frequency = ''
+                Period = "interactive=$interactiveDays;total=$totalDays"
+                Severity = ''
+                Kind = ''
+            })
+            Add-Finding 'Medium' 'Table retention' "$workspaceName/$($tbl.name)" ([string]$tbl.name) 'Update the table retention to a supported value (90 days, or 180 days and beyond) before transitioning to ISOC to avoid unexpected billing changes.' "Interactive retention is $interactiveDays days and total retention is $totalDays days; values between 91 and 179 days are not supported by ISOC." $tbl.id -Phase '1. Establish prerequisites' -Owner 'Data Engineering' -Validation 'Table retention shows a supported value in the Tables page for every Sentinel workspace.'
+        }
+
+        $savedQueryCount = 0
+        $savedSearches = Invoke-ArmList -Uri "https://management.azure.com$workspaceId/savedSearches?api-version=2020-08-01"
+        foreach ($search in $savedSearches) {
+            $searchProps = $search.properties
+            $searchQuery = [string]$searchProps.query
+            $affectedSearchTables = @((Get-TableReferences -Text $searchQuery) | Where-Object { $_ -in $knownDefenderTables })
+            if ($affectedSearchTables.Count -eq 0) { continue }
+
+            $savedQueryCount++
+            $searchName = if ($searchProps.displayName) { [string]$searchProps.displayName } else { [string]$search.name }
+            $isHuntingQuery = ([string]$searchProps.category) -match '(?i)hunting'
+            $artifacts.Add([pscustomobject]@{
+                SubscriptionId = $subscriptionId
+                Workspace = $workspaceName
+                Type = 'Saved or hunting query'
+                Name = $searchName
+                ResourceId = $search.id
+                Enabled = $true
+                Status = 'Affected Defender XDR table reference detected; Advanced Hunting review required'
+                Tables = (@($affectedSearchTables) -join ';')
+                Query = $searchQuery
+                Frequency = ''
+                Period = ''
+                Severity = ''
+                Kind = [string]$searchProps.category
+            })
+            $searchSeverity = if ($isHuntingQuery) { 'High' } else { 'Medium' }
+            Add-Finding $searchSeverity 'Saved or hunting query' $searchName (@($affectedSearchTables) -join ';') 'Update this query to use the corresponding Defender XDR Advanced Hunting table and validate results before ingestion is reduced.' 'Saved or hunting query explicitly references an affected Defender XDR table.' $search.id -Phase '3. Update dependent content' -Owner 'Detection Engineering'
+        }
+
+        $sourceControls = Invoke-ArmList -Uri "https://management.azure.com$base/sourcecontrols?api-version=$baseApi"
+        foreach ($sourceControl in $sourceControls) {
+            $scProps = $sourceControl.properties
+            $scName = if ($scProps.displayName) { [string]$scProps.displayName } else { [string]$sourceControl.name }
+            $artifacts.Add([pscustomobject]@{
+                SubscriptionId = $subscriptionId
+                Workspace = $workspaceName
+                Type = 'Repository connection (CI/CD)'
+                Name = $scName
+                ResourceId = $sourceControl.id
+                Enabled = $true
+                Status = 'Review repository content and pipelines for references to affected Defender XDR tables'
+                Tables = ''
+                Query = ''
+                Frequency = ''
+                Period = ''
+                Severity = ''
+                Kind = [string]$scProps.repoType
+            })
+            Add-Finding 'Medium' 'CI/CD repository' $scName '' 'Review the connected repository and deployment pipelines for analytics rules, workbooks, playbooks, and queries that reference affected Defender XDR tables or schemas, and update them before ingestion changes.' "Sentinel repository connection detected (type: $([string]$scProps.repoType))." $sourceControl.id -Phase '3. Update dependent content' -Owner 'DevOps / Detection Engineering' -Validation 'Pipelines deploy updated content successfully and reference the correct tables and schemas.'
+        }
+
+        $sentinelRoleCount = 0
+        $roleAssignments = Invoke-ArmList -Uri "https://management.azure.com$workspaceId/providers/Microsoft.Authorization/roleAssignments?api-version=2022-04-01&`$filter=atScope()"
+        foreach ($assignment in $roleAssignments) {
+            $assignmentProps = $assignment.properties
+            $roleName = Get-RoleDefinitionName -RoleDefinitionId ([string]$assignmentProps.roleDefinitionId)
+            if ($roleName -notmatch '(?i)sentinel') { continue }
+
+            $sentinelRoleCount++
+            $artifacts.Add([pscustomobject]@{
+                SubscriptionId = $subscriptionId
+                Workspace = $workspaceName
+                Type = 'Sentinel role assignment'
+                Name = "$roleName - $([string]$assignmentProps.principalType) $([string]$assignmentProps.principalId)"
+                ResourceId = $assignment.id
+                Enabled = $true
+                Status = 'Import into Defender RBAC (primary workspace) or assign manually (secondary workspace)'
+                Tables = ''
+                Query = ''
+                Frequency = ''
+                Period = ''
+                Severity = ''
+                Kind = [string]$assignmentProps.scope
+            })
+        }
+        if ($sentinelRoleCount -gt 0) {
+            Add-Finding 'Medium' 'RBAC' $workspaceName '' 'Import Sentinel roles into Defender RBAC during ISOC onboarding (primary workspace), activate Defender RBAC workloads, and manually assign roles for any secondary workspace that contains Defender tables.' "$sentinelRoleCount Sentinel role assignment(s) found at or above this workspace scope. Role assignments do not transfer automatically." $workspaceId -Phase '1. Establish prerequisites' -Owner 'Identity / Defender Platform' -Validation 'Key users, groups, and automation identities retain the expected access after Defender RBAC activation.'
+        }
+
+        $totalBillableGb = $null
+        $defenderBillableGb = $null
+        if ($ingestionQueryAvailable -and $workspaceProps.customerId) {
+            try {
+                $usageQuery = 'Usage | where TimeGenerated > ago(30d) | where IsBillable == true | summarize BillableGB = round(sum(Quantity) / 1024.0, 3) by DataType'
+                $usage = Invoke-AzOperationalInsightsQuery -WorkspaceId ([string]$workspaceProps.customerId) -Query $usageQuery -ErrorAction Stop
+                $totalBillableGb = 0.0
+                $defenderBillableGb = 0.0
+                foreach ($row in @($usage.Results)) {
+                    $gb = [double]$row.BillableGB
+                    $dataType = [string]$row.DataType
+                    $totalBillableGb += $gb
+                    if ($dataType -in $knownDefenderTables -and $dataType -ne 'AzureActivity' -and $gb -gt 0) {
+                        $defenderBillableGb += $gb
+                        $artifacts.Add([pscustomobject]@{
+                            SubscriptionId = $subscriptionId
+                            Workspace = $workspaceName
+                            Type = 'Defender table ingestion (30d)'
+                            Name = $dataType
+                            ResourceId = $workspaceId
+                            Enabled = $true
+                            Status = "Ingesting $gb billable GB in 30 days; stop only after dependent content is validated"
+                            Tables = $dataType
+                            Query = ''
+                            Frequency = ''
+                            Period = 'P30D'
+                            Severity = ''
+                            Kind = ''
+                        })
+                    }
+                }
+            }
+            catch {
+                $errors.Add([pscustomobject]@{
+                    Area = 'Log Analytics usage query'
+                    Target = $workspaceId
+                    Error = $_.Exception.Message
+                })
+            }
+        }
+
+        $workspaceProfiles.Add([pscustomobject]@{
+            Workspace = $workspaceName
+            SubscriptionId = $subscriptionId
+            Location = $workspace.location
+            Sku = $skuName
+            CommitmentTierGBPerDay = $commitmentGb
+            DedicatedCluster = [bool]$clusterId
+            WorkspaceRetentionDays = $workspaceRetentionDays
+            TablesWithUnsupportedRetention = $unsupportedRetentionCount
+            SentinelRoleAssignments = $sentinelRoleCount
+            AffectedSavedOrHuntingQueries = $savedQueryCount
+            RepositoryConnections = @($sourceControls).Count
+            BillableGB30d = if ($null -ne $totalBillableGb) { [math]::Round($totalBillableGb, 2) } else { 'n/a' }
+            DefenderTableBillableGB30d = if ($null -ne $defenderBillableGb) { [math]::Round($defenderBillableGb, 2) } else { 'n/a' }
+            ResourceId = $workspaceId
+        })
     }
 
         if ($rgHasSentinel) {
@@ -526,7 +743,7 @@ foreach ($subscription in $subscriptions) {
                 Type = 'Logic App playbook'
                 Name = $playbook.name
                 ResourceId = $playbook.id
-                Enabled = [bool]$playbook.properties.state -eq 'Enabled'
+                Enabled = ([string]$playbook.properties.state -eq 'Enabled')
                 Status = if ($affectedPlaybookTables.Count -gt 0) { 'Affected Defender XDR table reference detected; query migration review required' } else { 'No affected Defender XDR table detected; no script-based change inferred'}
                 Tables = (@($affectedPlaybookTables) -join ';')
                 Query = $text
@@ -537,6 +754,10 @@ foreach ($subscription in $subscriptions) {
             })
             foreach ($table in $affectedPlaybookTables) {
                 Add-Finding 'High' 'Playbook table dependency' $playbook.name $table 'If this playbook queries the table through Log Analytics or Azure Monitor Logs, replace the query action with Microsoft Graph Advanced Hunting and validate parsing and downstream actions.' 'Playbook explicitly references an affected Defender XDR table.' $playbook.id
+            }
+            if ($affectedPlaybookTables.Count -gt 0) {
+                $identityType = if ($playbook.identity -and $playbook.identity.type) { [string]$playbook.identity.type } else { 'None' }
+                Add-Finding 'Medium' 'Playbook identity' $playbook.name (@($affectedPlaybookTables) -join ';') 'Confirm the managed identity or API connection account used by this playbook can read Defender advanced hunting data (for example Microsoft Graph ThreatHunting.Read.All for managed identities) and keeps any Sentinel access it still needs.' "Playbook identity type: $identityType." $playbook.id -Phase '3. Update dependent content' -Owner 'SOAR Engineering' -Validation 'The playbook runs end to end with its identity against Defender data.'
             }
         }
 
@@ -582,6 +803,7 @@ $high = @($findings | Where-Object Severity -eq 'High').Count
 $medium = @($findings | Where-Object Severity -eq 'Medium').Count
 $eligibleRules = @($artifacts | Where-Object { $_.Type -eq 'Analytic rule' -and $_.Status -match 'Potentially eligible' }).Count
 $manualRules = @($artifacts | Where-Object { $_.Type -eq 'Analytic rule' -and $_.Status -match 'Manual' }).Count
+$unsupportedRetentionTotal = @($findings | Where-Object Area -eq 'Table retention').Count
 
 $cutoverStatus = if ($critical -gt 0) {
     'BLOCKED - critical migration blockers remain'
@@ -626,12 +848,27 @@ $topPriorities = @(
 )
 
 $actionPlan = @(
-    [pscustomobject]@{ Step=1; Gate='Discovery'; Owner='SOC Platform Owner'; Action='Complete Defender portal SOC optimization review for every Sentinel-enabled workspace.'; ExitCriteria='Every workspace and affected table has an identified owner and migration status.' }
+    [pscustomobject]@{ Step=1; Gate='Discovery'; Owner='SOC Platform Owner'; Action='Complete Defender portal SOC optimization review for every Sentinel-enabled workspace and resolve the billing and table-retention prerequisites flagged by this report (dedicated cluster, commitment tier, unsupported retention).'; ExitCriteria='Every workspace and affected table has an identified owner and migration status.' }
     [pscustomobject]@{ Step=2; Gate='Access and governance'; Owner='Identity / Defender Platform'; Action='Validate Microsoft Defender Unified RBAC, permissions, and automation identities.'; ExitCriteria='Users, groups, and automation identities can read and operate the required Defender workloads.' }
     [pscustomobject]@{ Step=3; Gate='Detection migration'; Owner='Detection Engineering'; Action='Migrate eligible rules, manually recreate unavailable rules, and keep original rules enabled during validation.'; ExitCriteria='Custom detections pass alert, entity, timing, severity, and automation comparisons.' }
     [pscustomobject]@{ Step=4; Gate='Dependent content'; Owner='SOC Reporting / SOAR / Data Engineering'; Action='Update workbooks, hunting queries, playbooks, automation, DCRs, CI/CD, and external integrations.'; ExitCriteria='Affected content runs against Defender data and passes end-to-end testing.' }
     [pscustomobject]@{ Step=5; Gate='Cutover'; Owner='SOC Change Manager'; Action='Complete migrations, resolve or dismiss portal recommendations, and stop table ingestion only after approval.'; ExitCriteria='No critical/high dependency remains and the cutover plan is approved.' }
 )
+
+$manualChecklist = @(
+    [pscustomobject]@{ Item='Confirm ISOC eligibility and workspace requirements, including the Microsoft Sentinel data lake onboarding date restriction.'; Owner='SOC Platform Owner'; Notes='Not detectable from ARM. Review the ISOC overview and the current preview limitations.' }
+    [pscustomobject]@{ Item='Confirm tenant-wide scope: all Sentinel workspaces convert together and the transition cannot be undone.'; Owner='SOC Platform Owner'; Notes='This script only sees subscriptions available to the signed-in identity; confirm no Sentinel workspaces exist elsewhere in the tenant.' }
+    [pscustomobject]@{ Item='Choose the primary workspace.'; Owner='SOC Platform Owner'; Notes='See the workspace profile table for ingestion volumes; the selection is a design decision.' }
+    [pscustomobject]@{ Item='Connect every Sentinel workspace to the Defender portal (System > Settings > Microsoft Sentinel).'; Owner='SOC Platform Owner'; Notes='Portal action; requires the permissions listed in the Microsoft Learn onboarding guide.' }
+    [pscustomobject]@{ Item='Review negotiated discounts, the loss of commitment tiers, and the Microsoft 365 data benefit (5 MB per user per day) with your Microsoft account team.'; Owner='FinOps / Account team'; Notes='Commercial decision; technical findings for clusters and commitment tiers are in the findings table.' }
+    [pscustomobject]@{ Item='Use Import roles and Activate workloads during ISOC onboarding; assign roles manually for secondary workspaces.'; Owner='Identity / Defender Platform'; Notes='Portal action. The role assignment inventory in this report lists the principals to verify.' }
+    [pscustomobject]@{ Item='Review MSSP and delegation considerations if the deployment is managed by a service provider.'; Owner='SOC Platform Owner'; Notes='See Transition MSSP-managed deployments to Microsoft Defender.' }
+    [pscustomobject]@{ Item='Review SOC optimization Lower Defender data costs recommendations table by table, and validate alerts, workbooks, playbooks, access, and pipelines.'; Owner='Detection Engineering / SOC Reporting / SOAR Engineering'; Notes='Portal-based recommendations and validation testing cannot be performed by this script.' }
+    [pscustomobject]@{ Item='Stop duplicate Defender ingestion (Configure workspace) only after validation is complete.'; Owner='SOC Change Manager'; Notes='Intentionally not automated by this read-only script.' }
+)
+
+$primaryCandidate = @($workspaceProfiles | Where-Object { $_.DefenderTableBillableGB30d -ne 'n/a' } |
+    Sort-Object DefenderTableBillableGB30d -Descending | Select-Object -First 1)
 
 $fullJson = [pscustomobject]@{
     GeneratedAt = (Get-Date).ToString('o')
@@ -656,6 +893,9 @@ $fullJson = [pscustomobject]@{
     Artifacts = @($artifacts)
     Findings = @($findings)
     ActionPlan = @($actionPlan)
+    ManualPrerequisites = @($manualChecklist)
+    WorkspaceProfiles = @($workspaceProfiles)
+    PrimaryWorkspaceCandidate = if ($primaryCandidate.Count -gt 0) { $primaryCandidate[0].Workspace } else { $null }
     TopPriorities = @($topPriorities)
     Errors = @($errors)
 }
@@ -676,6 +916,7 @@ $md += "- High findings: **$high**"
 $md += "- Medium findings: **$medium**"
 $md += "- Analytic rules with potential automatic-migration fit: **$eligibleRules**"
 $md += "- Analytic rules needing manual/NRT review: **$manualRules**"
+$md += "- Tables with unsupported ISOC retention values: **$unsupportedRetentionTotal**"
 $md += ''
 $md += '> This script is an assessment aid, not the SOC optimization portal. It cannot confirm portal recommendations or migration eligibility. Use it together with Defender portal SOC optimization.'
 $md += '> A Log Analytics or Azure Monitor dependency is only actionable when it explicitly uses an affected Defender XDR table or a cross-workspace design that blocks custom-detection migration.'
@@ -707,6 +948,28 @@ $md += '| Step | Gate | Owner | Required action | Exit criteria |'
 $md += '|---:|---|---|---|---|'
 foreach ($action in $actionPlan) {
     $md += "| $($action.Step) | $(Get-MarkdownTableName $action.Gate) | $(Get-MarkdownTableName $action.Owner) | $(Get-MarkdownTableName $action.Action) | $(Get-MarkdownTableName $action.ExitCriteria) |"
+}
+$md += ''
+$md += '## Workspace profile'
+$md += ''
+$md += '| Workspace | Subscription | SKU | Commitment (GB/day) | Dedicated cluster | Unsupported-retention tables | Sentinel role assignments | Affected queries | Repositories | Billable GB (30d) | Defender table GB (30d) |'
+$md += '|---|---|---|---:|---|---:|---:|---:|---:|---:|---:|'
+foreach ($ws in $workspaceProfiles) {
+    $md += "| $(Get-MarkdownTableName $ws.Workspace) | $($ws.SubscriptionId) | $($ws.Sku) | $($ws.CommitmentTierGBPerDay) | $($ws.DedicatedCluster) | $($ws.TablesWithUnsupportedRetention) | $($ws.SentinelRoleAssignments) | $($ws.AffectedSavedOrHuntingQueries) | $($ws.RepositoryConnections) | $($ws.BillableGB30d) | $($ws.DefenderTableBillableGB30d) |"
+}
+if ($primaryCandidate.Count -gt 0) {
+    $md += ''
+    $md += "Primary workspace candidate by Defender table ingestion: **$($primaryCandidate[0].Workspace)**. This is a suggestion only; the primary workspace choice is a design decision."
+}
+$md += ''
+$md += '## Manual prerequisites checklist'
+$md += ''
+$md += 'These steps are portal-only or commercial decisions and cannot be validated by this read-only script.'
+$md += ''
+$md += '| Item | Owner | Notes |'
+$md += '|---|---|---|'
+foreach ($check in $manualChecklist) {
+    $md += "| $($check.Item.Replace('|','\|')) | $($check.Owner.Replace('|','\|')) | $($check.Notes.Replace('|','\|')) |"
 }
 $md += ''
 $md += '## Recommended migration sequence'
@@ -813,6 +1076,17 @@ $artifactCounts = $artifacts | Group-Object Type | Sort-Object Name |
     Select-Object @{Name='Artifact type';Expression={$_.Name}},Count
 $artifactCountHtml = $artifactCounts | ConvertTo-Html -Fragment
 $actionPlanHtml = $actionPlan | ConvertTo-Html -Fragment
+$workspaceProfileHtml = if ($workspaceProfiles.Count -gt 0) {
+    $workspaceProfiles | Select-Object Workspace,SubscriptionId,Sku,CommitmentTierGBPerDay,DedicatedCluster,WorkspaceRetentionDays,TablesWithUnsupportedRetention,SentinelRoleAssignments,AffectedSavedOrHuntingQueries,RepositoryConnections,BillableGB30d,DefenderTableBillableGB30d | ConvertTo-Html -Fragment
+} else {
+    '<p>No Sentinel workspace profiles were collected.</p>'
+}
+$primaryCandidateHtml = if ($primaryCandidate.Count -gt 0) {
+    "<p>Primary workspace candidate by Defender table ingestion: <strong>$($primaryCandidate[0].Workspace)</strong>. This is a suggestion only; the primary workspace choice is a design decision.</p>"
+} else {
+    ''
+}
+$manualChecklistHtml = $manualChecklist | ConvertTo-Html -Fragment
 $topPrioritiesHtml = if ($topPriorities.Count -gt 0) {
     $topPriorities | ConvertTo-Html -Fragment
 } else {
@@ -837,6 +1111,7 @@ $body += "<div class='kpi high'><strong>$high</strong>High findings</div>"
 $body += "<div class='kpi medium'><strong>$medium</strong>Medium findings</div>"
 $body += "<div class='kpi'><strong>$eligibleRules</strong>Potential automatic-migration candidates</div>"
 $body += "<div class='kpi'><strong>$manualRules</strong>Manual/NRT review cases</div>"
+$body += "<div class='kpi'><strong>$unsupportedRetentionTotal</strong>Tables with unsupported retention</div>"
 $body += '</div>'
 $readinessClass = if ($cutoverStatus -like 'BLOCKED*') { 'blocked' } elseif ($cutoverStatus -like 'CONDITIONAL*') { 'conditional' } else { 'ready' }
 $body += "<div class='$readinessClass'><strong>Cutover status:</strong> $cutoverStatus. Do not stop ingestion until the cutover gate is cleared.</div>"
@@ -848,6 +1123,12 @@ $body += '<h2>Top priorities</h2>'
 $body += $topPrioritiesHtml
 $body += '<h2>Migration action plan</h2>'
 $body += $actionPlanHtml
+$body += '<h2>Workspace profile</h2>'
+$body += $workspaceProfileHtml
+$body += $primaryCandidateHtml
+$body += '<h2>Manual prerequisites checklist</h2>'
+$body += '<p>These steps are portal-only or commercial decisions and cannot be validated by this read-only script.</p>'
+$body += $manualChecklistHtml
 $body += '<h2>Recommended migration sequence</h2>'
 $body += '<ol>'
 $body += '<li>Open Defender portal SOC optimization and review all <strong>Lower Defender data costs</strong> recommendations for the selected workspace.</li>'

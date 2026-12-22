@@ -31,6 +31,8 @@ The primary tool, `Assess-SentinelISOCMigration.ps1`, inventories Sentinel conte
 - Inventories analytics rules and their KQL queries.
 - Inventories summary rules, automation rules, and data connectors.
 - Inventories workbooks, Logic App playbooks, and data collection rules.
+- Validates the scriptable prerequisites from the Microsoft Learn guide [Transition an existing Microsoft Sentinel deployment to ISOC](https://learn.microsoft.com/en-us/azure/sentinel/transition-existing-sentinel-deployment): table retention, dedicated cluster and commitment-tier billing impact, saved and hunting queries, repository (CI/CD) connections, Sentinel role assignments, playbook identities, and 30-day Defender table ingestion. See [ISOC transition prerequisite checks](#isoc-transition-prerequisite-checks).
+- Lists portal-only and commercial steps in a manual prerequisites checklist.
 - Identifies common Defender XDR table and field dependencies.
 - Produces assessment findings for scheduling, cross-workspace queries, NRT detections, automation, workbooks, playbooks, JSON columns, and DCRs.
 - Assigns each finding a migration phase, recommended owner, required action, and validation or exit evidence.
@@ -86,6 +88,14 @@ The readiness score is a prioritization aid calculated from the script's finding
 | **Medium** | An eligible analytic rule references an affected Defender XDR table and passes the script's basic cross-workspace/schedule checks. | Evaluate the rule with the SOC optimization migration tool and compare alerts, entities, timing, severity, and automation before completing migration. |
 | **Medium** | An affected table and matching JSON-sensitive column are referenced in an analytic-rule query. | Add `todynamic()` or `tostring()` conversions where required and validate the rewritten query. |
 | **Medium** | A summary rule references an affected Defender XDR table. | Document the aggregation and determine whether an Advanced Hunting workflow or retained ingestion is required. |
+| **High** | A hunting query (saved search in the Hunting Queries category) explicitly references an affected Defender XDR table. | Update the query to Advanced Hunting and validate results before ingestion is reduced. |
+| **Medium** | A non-hunting saved search or function explicitly references an affected Defender XDR table. | Update the query to Advanced Hunting and validate results before ingestion is reduced. |
+| **Medium** | A table has interactive or total retention between 91 and 179 days. | Set a supported retention value (90 days, or 180 days and beyond) before transitioning to avoid unexpected billing changes. |
+| **Medium** | A workspace is linked to a dedicated cluster. | ISOC usage is billed separately and does not count toward the cluster commitment. Review with your Microsoft account team. |
+| **Medium** | A workspace SKU has a capacity reservation (commitment tier). | ISOC does not offer commitment-tier pricing. Review pricing and discounts with your Microsoft account team. |
+| **Medium** | A Sentinel repository (CI/CD) connection exists. | Review the repository and pipelines for references to affected tables and schemas. |
+| **Medium** | Sentinel role assignments exist at or above a workspace scope. | Import roles into Defender RBAC (primary workspace), activate Defender RBAC workloads, and manually assign roles for secondary workspaces. |
+| **Medium** | A playbook that references an affected Defender XDR table is detected. | Confirm the managed identity or API connection account can read Defender advanced hunting data and keeps required Sentinel access. |
 | **Low** | A workbook contains workspace KQL but no script-detected affected Defender XDR table. | Manual verification only. Workspace or Log Analytics use alone is not proof of migration impact. |
 | **Info** | An analytic rule directly references a covered Defender XDR table but no higher-severity scheduling, NRT, or cross-workspace condition was detected. | Record as a table dependency and validate it in the Defender portal. It is context, not a confirmed portal recommendation. |
 
@@ -94,7 +104,7 @@ The script does not add Critical, High, or Medium findings for:
 - Every analytic rule or every automation rule.
 - Every data connector.
 - Generic Log Analytics or Azure Monitor usage without an affected table reference.
-- Saved-search definitions or system-generated Log Management searches.
+- Saved-search definitions or system-generated Log Management searches that do not reference an affected Defender XDR table.
 - A workbook or playbook that merely uses an incident/alert trigger without a detected affected-table dependency.
 
 Only Critical, High, and Medium findings are displayed in the HTML and Markdown action-finding tables. Low and Informational findings are retained in the JSON/CSV outputs for audit context, but they are excluded from the prioritized view.
@@ -163,6 +173,38 @@ The script warns about JSON-string columns on these table and column combination
 | Workbooks | Replacement of Log Analytics queries with Advanced Hunting queries and validation of tiles, parameters, filters, and RBAC. |
 | Logic App playbooks | Replacement of workspace query actions with Microsoft Graph Advanced Hunting API calls where required. |
 | Data collection rules | Retention and transformation dependencies before Defender XDR ingestion is stopped. |
+| Saved and hunting queries | Only those that reference an affected Defender XDR table; update to Advanced Hunting before ingestion is reduced. |
+| Table retention | Tables with retention values that ISOC does not support (91-179 days). |
+| Repository connections | Sentinel repositories (CI/CD) that may deploy content referencing affected tables. |
+| Sentinel role assignments | Sentinel roles to carry into Defender RBAC and verify after activation. |
+| Defender table ingestion | 30-day billable GB per Defender XDR table, to prioritize validation and cutover. |
+
+## ISOC transition prerequisite checks
+
+The script validates the parts of the [Microsoft Learn transition guide](https://learn.microsoft.com/en-us/azure/sentinel/transition-existing-sentinel-deployment) that can be checked with read-only calls.
+
+| Guide step | What the script checks | Source |
+| --- | --- | --- |
+| Align table retention | Flags tables with interactive or total retention between 91 and 179 days. | Workspace Tables API |
+| Billing: dedicated clusters | Detects workspaces linked to a dedicated cluster. | Workspace `features.clusterResourceId` |
+| Billing: commitment tiers | Detects workspaces with a capacity reservation. Verify the Sentinel pricing tier in the portal too. | Workspace SKU |
+| Update content: queries | Finds saved and hunting queries that reference affected tables. | Saved searches API |
+| Update content: CI/CD | Inventories Sentinel repository connections. | Sentinel `sourcecontrols` |
+| Import roles into Defender RBAC | Lists Sentinel role assignments at or above each workspace scope. | Azure RBAC role assignments |
+| Update content: playbooks | Reports the managed identity type of playbooks that reference affected tables. | Logic App `identity` |
+| Stop duplicate ingestion (planning) | Reports 30-day billable GB per workspace and per Defender XDR table, and suggests a primary workspace candidate by Defender table volume. | Log Analytics `Usage` table |
+
+The following steps are portal-only, commercial, or design decisions and are not validated by the script. They are listed in the report's **Manual prerequisites checklist**:
+
+- ISOC eligibility, including the Sentinel data lake onboarding date restriction.
+- Confirming the tenant-wide scope and that no Sentinel workspaces exist in subscriptions the identity cannot access.
+- Choosing the primary workspace.
+- Connecting every workspace to the Defender portal.
+- Discounts and the Microsoft 365 data benefit.
+- Import roles and Activate workloads during onboarding.
+- MSSP considerations.
+- SOC optimization recommendations and validation testing.
+- Stopping duplicate ingestion (the script never changes ingestion).
 
 ## Prerequisites
 
@@ -172,11 +214,12 @@ Run the script from Azure Cloud Shell or a local PowerShell session.
 
 - `Az.Accounts`
 - `Az.Resources` or Azure CLI-provided identity support used by `Get-AzSubscription`
+- `Az.OperationalInsights` (optional; used for the 30-day ingestion query. Without it, or with `-SkipIngestionQuery`, those checks are skipped.)
 
 Install or update the modules if needed:
 
 ```powershell
-Install-Module Az.Accounts, Az.Resources -Scope CurrentUser -Force
+Install-Module Az.Accounts, Az.Resources, Az.OperationalInsights -Scope CurrentUser -Force
 ```
 
 ### Azure authentication
@@ -203,6 +246,9 @@ The identity must be able to read:
 - Microsoft Sentinel solutions and data connectors.
 - Workbooks and data collection rules.
 - Logic App workflows.
+- Workspace tables, saved searches, and Sentinel repository connections.
+- Azure RBAC role assignments at workspace scope.
+- Log Analytics data (read-only query against the `Usage` table), unless `-SkipIngestionQuery` is used.
 
 The script is read-oriented, but Azure RBAC still determines whether each collection endpoint is accessible. Missing permissions are recorded in the report when collection fails.
 
@@ -224,6 +270,14 @@ The script is read-oriented, but Azure RBAC still determines whether each collec
 ./Assess-SentinelISOCMigration.ps1 -OutputDirectory "./ISOC-assessment"
 ```
 
+### Option 3: Skip the 30-day ingestion query
+
+```powershell
+./Assess-SentinelISOCMigration.ps1 -SkipIngestionQuery
+```
+
+Use this if you do not have Log Analytics read access or the `Az.OperationalInsights` module. The workspace profile then shows `n/a` for ingestion volumes.
+
 The script first prints a disclaimer and asks for consent:
 
 ```text
@@ -244,11 +298,11 @@ The ZIP contains:
 
 | File | Description |
 | --- | --- |
-| `*-report.html` | Consolidated browser-friendly assessment report with an executive summary and findings. |
+| `*-report.html` | Consolidated browser-friendly assessment report with an executive summary, findings, workspace profile, and manual prerequisites checklist. |
 | `*-report.md` | Markdown assessment report. |
 | `*-artifacts.csv` | Consolidated content inventory. |
 | `*-findings.csv` | Flattened migration findings for filtering and tracking. |
-| `*-artifacts.json` | Complete machine-readable artifact and finding data. |
+| `*-artifacts.json` | Complete machine-readable artifact, finding, workspace profile, and manual prerequisite data. |
 | `*-findings.json` | Machine-readable migration findings. |
 
 The script does not retain the extracted HTML, Markdown, CSV, or JSON files after the ZIP is created successfully.
@@ -310,7 +364,7 @@ Remove-Item "./Sentinel-ISOC-Assessment-*.zip" -Force
 
 ## Security and data handling
 
-The script only queries Azure resource metadata and Sentinel-related content. It does not:
+The script only queries Azure resource metadata, Sentinel-related content, Azure RBAC role assignments, and (optionally) a read-only Log Analytics `Usage` query. It does not:
 
 - Disable analytics rules.
 - Stop table ingestion.
@@ -320,7 +374,7 @@ The script only queries Azure resource metadata and Sentinel-related content. It
 - Change Defender RBAC.
 - Install or remove Azure resources.
 
-The report can contain workspace names, resource IDs, rule names, KQL queries, workbook definitions, and playbook definitions. Store and share the ZIP only through approved channels.
+The report can contain workspace names, resource IDs, rule names, KQL queries, workbook definitions, playbook definitions, and the object IDs of principals holding Sentinel roles. Store and share the ZIP only through approved channels.
 
 ## Important limitations
 
@@ -339,18 +393,24 @@ The report can contain workspace names, resource IDs, rule names, KQL queries, w
 - Summary-rule findings are limited to summary rules that reference a script-detected affected Defender XDR table.
 - Automation rules are classified in the inventory only. Direct analytic-rule conditions are identified explicitly; alert-triggered and incident-triggered rules are distinguished, but automation rules do not create Critical, High, or Medium migration findings solely from their trigger type.
 - Analytic-rule migration findings require an affected Defender XDR table reference. Scheduling, NRT, and cross-workspace findings may still be relevant for rules that have those structural characteristics, but table-dependent migration is not inferred from unrelated Sentinel rules.
+- The table retention check flags values between 91 and 179 days based on the Microsoft Learn guidance that values such as 120 or 150 days are unsupported. Confirm the supported values in the current ISOC documentation.
+- Commitment-tier detection uses the workspace SKU. Confirm the Sentinel pricing tier in the portal.
+- If a read call such as role assignments or saved searches returns an HTTP error that the script does not treat as an exception, the result is indistinguishable from "no items found". Confirm permissions if a count looks unexpectedly low.
+- The role assignment inventory lists principal object IDs and role names; it does not resolve display names and does not import or activate Defender RBAC.
+- The primary workspace candidate is based only on 30-day Defender table ingestion. The choice of primary workspace is a design decision.
 
 ## Recommended migration sequence
 
 1. Discover all Sentinel-enabled workspaces.
-2. Review SOC optimization **Lower Defender data costs** recommendations in the Defender portal.
-3. Update Microsoft Defender Unified RBAC.
-4. Update analytics rules with automatic migration or manual conversion.
-5. Validate custom detections and alert compatibility.
-6. Update workbooks, queries, playbooks, automation rules, DCRs, CI/CD, and external integrations.
-7. Complete migration for validated detections.
-8. Keep DCR-dependent tables at 180+ days or move logic to Defender.
-9. Stop Defender XDR table ingestion only after all recommendations and dependencies are resolved.
+2. Review billing impact (dedicated clusters, commitment tiers, discounts) with your Microsoft account team and align table retention to supported values.
+3. Connect every workspace to the Defender portal and review SOC optimization **Lower Defender data costs** recommendations.
+4. Update Microsoft Defender Unified RBAC (Import roles and Activate workloads).
+5. Update analytics rules with automatic migration or manual conversion.
+6. Validate custom detections and alert compatibility.
+7. Update workbooks, saved and hunting queries, playbooks, automation rules, DCRs, CI/CD, and external integrations.
+8. Complete migration for validated detections.
+9. Keep DCR-dependent tables at 180+ days or move logic to Defender.
+10. Stop Defender XDR table ingestion only after all recommendations and dependencies are resolved.
 
 ## Other ISOC tools
 
